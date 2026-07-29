@@ -1,8 +1,8 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { KeyStoreError } from "./errors.js";
+import type { DatabaseSync } from "./sqlite.js";
 import {
   getCredential,
   openCredentialDb,

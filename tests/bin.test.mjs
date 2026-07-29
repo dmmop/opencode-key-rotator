@@ -3,11 +3,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../dist/sqlite.js";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const BIN_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/bin.js");
+
+test("installed CLI enables SQLite on experimental Node releases", () => {
+  assert.equal(fs.readFileSync(BIN_PATH, "utf8").split("\n", 1)[0], "#!/usr/bin/env -S node --experimental-sqlite");
+});
 
 function tempConfigDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "opencode-key-rotator-config-"));

@@ -1,103 +1,105 @@
-import type { TuiPlugin, TuiPluginApi, TuiPluginModule } from "@opencode-ai/plugin/tui";
+import type { Context, Definition } from "@opencode-ai/plugin/tui/plugin";
+import { createKeyStore, type KeyStatus } from "./key-store.js";
 import { resolveOpencodeDataDir } from "./opencode-runtime-paths.js";
-import { KeyStoreError } from "./errors.js";
-import { createKeyStore, type KeyStatus, type KeyStore } from "./key-store.js";
-import { readLastRotationDecision } from "./rotation-log.js";
+import { readLastRotationDecision, sanitizeMessage } from "./rotation-log.js";
 
 const id = "opencode-key-rotator";
 const TOAST_DURATION_MS = 11_000;
+type RotationDecision = { providerID?: string; reason: string };
 
-const tui: TuiPlugin = async (api) => {
-  api.keymap.registerLayer({
-    commands: [
-      {
-        namespace: "palette",
-        name: "key_rotator.save",
-        title: "Save current provider key",
-        category: "Key Rotator",
-        slashName: "key-save",
-        run: () => openSaveKey(api),
-      },
-      {
-        namespace: "palette",
-        name: "key_rotator.switch",
-        title: "Switch active provider key",
-        category: "Key Rotator",
-        slashName: "key-switch",
-        run: () => openKeySwitch(api),
-      },
-      {
-        namespace: "palette",
-        name: "key_rotator.status",
-        title: "Show key rotation status",
-        category: "Key Rotator",
-        slashName: "key-status",
-        run: () => openKeyStatus(api),
-      },
-    ],
-  });
-};
+const plugin = {
+  id,
+  setup(context) {
+    return context.ui.slot("app", () => {
+      context.keymap.layer(() => ({
+        mode: "global",
+        commands: [
+          {
+            id: "key_rotator.save",
+            title: "Save current provider key",
+            group: "Key Rotator",
+            palette: true,
+            slash: { name: "key-save" },
+            run: () => openSaveKey(context),
+          },
+          {
+            id: "key_rotator.switch",
+            title: "Switch active provider key",
+            group: "Key Rotator",
+            palette: true,
+            slash: { name: "key-switch" },
+            run: () => openKeySwitch(context),
+          },
+          {
+            id: "key_rotator.status",
+            title: "Show key rotation status",
+            group: "Key Rotator",
+            palette: true,
+            slash: { name: "key-status" },
+            run: () => openKeyStatus(context),
+          },
+        ],
+      }));
+      return null;
+    });
+  },
+} satisfies Definition;
 
-function openSaveKey(api: TuiPluginApi): void {
-  const store = getStore(api);
-  if (!store) return;
-  const providers = safeCall(() => store.listProviderIDs(), api);
+async function openSaveKey(context: Context): Promise<void> {
+  const providers = await safeCall(() => getStore().listProviderIDs(), context);
   if (!providers || providers.length === 0) {
-    showAlert(api, "No providers", "No active provider credentials or saved keys were found.");
+    await showAlert(context, "No providers", "No active provider credentials or saved keys were found.");
     return;
   }
 
-  api.ui.dialog.replace(() =>
-    api.ui.DialogSelect<string>({
-      title: "Save provider key",
-      placeholder: "Choose provider",
-      options: providers.map((providerID) => ({ title: providerID, value: providerID })),
-      onSelect: (option) => askAlias(api, store, option.value),
-    }),
-  );
+  const providerID = await context.ui.dialog.select({
+    title: "Save provider key",
+    placeholder: "Choose provider",
+    options: providers.map((value) => ({ title: value, value })),
+  });
+  if (providerID !== undefined) await askAlias(context, providerID);
 }
 
-function askAlias(api: TuiPluginApi, store: KeyStore, providerID: string): void {
-  api.ui.dialog.replace(() =>
-    api.ui.DialogPrompt({
-      title: `Alias for ${providerID}`,
-      placeholder: "personal, work, backup...",
-      onCancel: () => api.ui.dialog.clear(),
-      onConfirm: (alias) => {
-        const cleanAlias = alias.trim();
-        if (!cleanAlias) {
-          showAlert(api, "Missing alias", "Alias cannot be empty.");
-          return;
-        }
+async function askAlias(context: Context, providerID: string): Promise<void> {
+  const alias = await context.ui.dialog.prompt({
+    title: `Alias for ${providerID}`,
+    placeholder: "personal, work, backup...",
+  });
+  if (alias === undefined) return;
 
-        const exists = safeCall(() => store.listKeys(providerID).some((key) => key.alias === cleanAlias), api);
-        if (exists === undefined) return;
-        if (exists) {
-          confirmOverwrite(api, store, providerID, cleanAlias);
-          return;
-        }
-        saveKey(api, store, providerID, cleanAlias);
-      },
-    }),
+  const cleanAlias = alias.trim();
+  if (!cleanAlias) {
+    await showAlert(context, "Missing alias", "Alias cannot be empty.");
+    return;
+  }
+
+  const exists = await safeCall(
+    () =>
+      getStore()
+        .listKeys(providerID)
+        .some((key) => key.alias === cleanAlias),
+    context,
   );
+  if (exists === undefined) return;
+  if (exists) {
+    await confirmOverwrite(context, providerID, cleanAlias);
+    return;
+  }
+  await saveKey(context, providerID, cleanAlias);
 }
 
-function confirmOverwrite(api: TuiPluginApi, store: KeyStore, providerID: string, alias: string): void {
-  api.ui.dialog.replace(() =>
-    api.ui.DialogConfirm({
-      title: "Overwrite saved key?",
-      message: `${providerID}/${alias} already exists. Overwrite it with the currently active credentials?`,
-      onCancel: () => api.ui.dialog.clear(),
-      onConfirm: () => saveKey(api, store, providerID, alias),
-    }),
-  );
+async function confirmOverwrite(context: Context, providerID: string, alias: string): Promise<void> {
+  const confirmed = await context.ui.dialog.confirm({
+    title: "Overwrite saved key?",
+    message: `${providerID}/${alias} already exists. Overwrite it with the currently active credentials?`,
+  });
+  if (confirmed) await saveKey(context, providerID, alias);
 }
 
-function saveKey(api: TuiPluginApi, store: KeyStore, providerID: string, alias: string): void {
-  const saved = safeCall(() => store.saveCurrentProviderKey(providerID, alias, true), api);
+async function saveKey(context: Context, providerID: string, alias: string): Promise<void> {
+  const saved = await safeCall(() => getStore().saveCurrentProviderKey(providerID, alias, true), context);
   if (!saved) return;
-  api.ui.dialog.clear();
-  api.ui.toast({
+  context.ui.toast.show({
     variant: "success",
     title: "Key saved",
     message: `${providerID}/${alias} saved as active.`,
@@ -105,81 +107,78 @@ function saveKey(api: TuiPluginApi, store: KeyStore, providerID: string, alias: 
   });
 }
 
-function openKeySwitch(api: TuiPluginApi): void {
-  const store = getStore(api);
-  if (!store) return;
-  const providers = safeCall(
-    () => store.getStatuses().filter((status) => status.aliases.some((alias) => alias !== status.activeAlias)),
-    api,
+async function openKeySwitch(context: Context): Promise<void> {
+  const providers = await safeCall(
+    () =>
+      getStore()
+        .getStatuses()
+        .filter((status) => status.aliases.some((alias) => alias !== status.activeAlias)),
+    context,
   );
   if (!providers || providers.length === 0) {
-    showAlert(api, "No saved keys", "No provider has multiple saved keys to switch between.");
+    await showAlert(context, "No saved keys", "No provider has multiple saved keys to switch between.");
     return;
   }
 
-  api.ui.dialog.replace(() =>
-    api.ui.DialogSelect<KeyStatus>({
-      title: "Switch provider key",
-      placeholder: "Choose provider",
-      options: providers.map((status) => ({
-        title: status.providerID,
-        value: status,
-        description: status.activeAlias ? `active: ${status.activeAlias}` : "no active alias",
-      })),
-      onSelect: (option) => chooseAlias(api, store, option.value.providerID, option.value.activeAlias),
-    }),
-  );
+  const status = await context.ui.dialog.select({
+    title: "Switch provider key",
+    placeholder: "Choose provider",
+    options: providers.map((value) => ({
+      title: value.providerID,
+      value,
+      description: value.activeAlias ? `active: ${value.activeAlias}` : "no active alias",
+    })),
+  });
+  if (status !== undefined) await chooseAlias(context, status);
 }
 
-function chooseAlias(api: TuiPluginApi, store: KeyStore, providerID: string, activeAlias?: string): void {
-  const keys = safeCall(() => store.listKeys(providerID), api);
-  const switchableKeys = keys?.filter((key) => key.alias !== activeAlias);
-  if (!switchableKeys || switchableKeys.length === 0) {
-    showAlert(api, "No alternative keys", `${providerID} has no alternative saved keys.`);
+async function chooseAlias(context: Context, status: KeyStatus): Promise<void> {
+  const switchableAliases = status.aliases.filter((alias) => alias !== status.activeAlias);
+  if (switchableAliases.length === 0) {
+    await showAlert(context, "No alternative keys", `${status.providerID} has no alternative saved keys.`);
     return;
   }
 
-  api.ui.dialog.replace(() =>
-    api.ui.DialogSelect<string>({
-      title: `Switch ${providerID}`,
-      placeholder: "Choose alias",
-      options: switchableKeys.map((key) => ({ title: key.alias, value: key.alias })),
-      onSelect: (option) => {
-        const result = safeCall(() => store.switchProviderKey(providerID, option.value), api);
-        if (!result) return;
-        api.ui.dialog.clear();
-        api.ui.toast({
-          variant: "success",
-          title: "Key switched",
-          message: `${providerID}: ${result.previousAlias ?? "unknown"} -> ${result.activeAlias}`,
-          duration: TOAST_DURATION_MS,
-        });
-      },
-    }),
-  );
+  const alias = await context.ui.dialog.select({
+    title: `Switch ${status.providerID}`,
+    placeholder: "Choose alias",
+    options: switchableAliases.map((value) => ({ title: value, value })),
+  });
+  if (alias === undefined) return;
+
+  const result = await safeCall(() => getStore().switchProviderKey(status.providerID, alias), context);
+  if (!result) return;
+  context.ui.toast.show({
+    variant: "success",
+    title: "Key switched",
+    message: `${status.providerID}: ${result.previousAlias ?? "unknown"} -> ${result.activeAlias}`,
+    duration: TOAST_DURATION_MS,
+  });
 }
 
-function openKeyStatus(api: TuiPluginApi): void {
-  const store = getStore(api);
-  if (!store) return;
-  const statuses = safeCall(() => store.getStatuses(), api);
-  if (!statuses) return;
-  const lastDecision = readLastRotationDecision(store);
+async function openKeyStatus(context: Context): Promise<void> {
+  const result = await safeCall(() => {
+    const store = getStore();
+    const lastDecision = readLastRotationDecision(store);
+    return {
+      statuses: store.getStatuses(),
+      lastDecision: lastDecision ? { providerID: lastDecision.providerID, reason: lastDecision.reason } : undefined,
+    } satisfies { statuses: KeyStatus[]; lastDecision?: RotationDecision };
+  }, context);
+  if (!result) return;
 
   const lines =
-    statuses.length === 0
+    result.statuses.length === 0
       ? ["No provider keys saved yet.", "", "Use /key-save after /connect to save the current provider credentials."]
-      : formatStatusTable(statuses);
+      : formatStatusTable(result.statuses);
 
-  if (lastDecision) {
-    lines.push("");
-    lines.push("Last rotation");
-    lines.push("-------------");
-    lines.push(`provider : ${lastDecision.providerID ?? "-"}`);
-    lines.push(`trigger  : ${formatRotationReason(lastDecision.reason)}`);
+  if (result.lastDecision) {
+    lines.push("", "Last rotation", "-------------");
+    lines.push(`provider : ${result.lastDecision.providerID ?? "-"}`);
+    lines.push(`trigger  : ${formatRotationReason(result.lastDecision.reason)}`);
   }
 
-  showAlert(api, "Key rotation status", lines.join("\n"));
+  await showAlert(context, "Key rotation status", lines.join("\n"));
 }
 
 function formatStatusTable(statuses: KeyStatus[]): string[] {
@@ -227,40 +226,26 @@ function formatRotationReason(reason: string): string {
   return reason.replace(/_/g, " ");
 }
 
-function getStore(api: TuiPluginApi): KeyStore | undefined {
-  if (!api.state.path.state) {
-    api.ui.toast({
-      variant: "error",
-      title: "Key rotator",
-      message: "OpenCode runtime path is unavailable.",
-      duration: TOAST_DURATION_MS,
-    });
-    return undefined;
-  }
-  return createKeyStore(resolveOpencodeDataDir(api.state.path));
+function getStore() {
+  return createKeyStore(resolveOpencodeDataDir());
 }
 
 function pad(value: string, width: number): string {
   return value.padEnd(width, " ");
 }
 
-function showAlert(api: TuiPluginApi, title: string, message: string): void {
-  api.ui.dialog.replace(() => api.ui.DialogAlert({ title, message, onConfirm: () => api.ui.dialog.clear() }));
+async function showAlert(context: Context, title: string, message: string): Promise<void> {
+  await context.ui.dialog.alert({ title, message });
 }
 
-function safeCall<T>(operation: () => T, api: TuiPluginApi): T | undefined {
+async function safeCall<T>(operation: () => T | Promise<T>, context: Context): Promise<T | undefined> {
   try {
-    return operation();
+    return await operation();
   } catch (error) {
-    const message = error instanceof KeyStoreError || error instanceof Error ? error.message : String(error);
-    api.ui.toast({ variant: "error", title: "Key rotator", message, duration: TOAST_DURATION_MS });
+    const message = sanitizeMessage(error instanceof Error ? error.message : String(error)) ?? "Unexpected error";
+    context.ui.toast.show({ variant: "error", title: "Key rotator", message, duration: TOAST_DURATION_MS });
     return undefined;
   }
 }
 
-const pluginModule: TuiPluginModule & { id: string } = {
-  id,
-  tui,
-};
-
-export default pluginModule;
+export default plugin;

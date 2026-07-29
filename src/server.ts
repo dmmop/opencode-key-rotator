@@ -1,4 +1,4 @@
-import type { Context as V2Context } from "@opencode-ai/plugin/v2/plugin";
+import type { Plugin } from "@opencode-ai/plugin";
 import { resolveOpencodeDataDir } from "./opencode-runtime-paths.js";
 import type { KeyStore } from "./key-store.js";
 import { rotateProvider } from "./rotation.js";
@@ -33,7 +33,7 @@ type RotationRequest = {
 };
 
 type RuntimeContext = {
-  session: V2Context["session"];
+  session: Plugin.Context["session"];
 };
 
 export async function handleEvent(ctx: RuntimeContext, config: KeyRotatorConfig, event: unknown): Promise<void> {

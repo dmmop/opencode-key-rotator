@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --experimental-sqlite
 import { createInterface, type Interface } from "node:readline/promises";
 import { updateOpenCodeConfigs, type InstallerAction } from "./config-installer.js";
 import { createKeyStore, type KeyStatus, type KeyStore } from "./key-store.js";

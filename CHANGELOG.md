@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Interactive `switch` CLI with optional non-interactive provider and alias flags.
 - Interactive `manage` CLI for save, switch, rename, and delete operations without agent usage.
 - Read-only `status` CLI for aliases, synchronization health, and the latest automatic rotation.
-- Provisional V1 `./tui` adapter backed by the shared KeyStore and rotation log APIs.
+- `./tui` adapter backed by the shared KeyStore and rotation log APIs.
 - Expanded README with badges, configuration reference, troubleshooting, and development guide.
 - GitHub issue templates for bug reports and feature requests.
 

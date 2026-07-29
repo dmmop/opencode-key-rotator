@@ -1,7 +1,7 @@
-import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { KeyStoreError } from "./errors.js";
+import { DatabaseSync } from "./sqlite.js";
 
 export const PLUGIN_SCHEMA_VERSION = 1;
 export type CredentialValue =
@@ -68,8 +68,8 @@ export function openCredentialDb(dataDir: string, env: NodeJS.ProcessEnv = proce
 }
 
 export function withWriteTransaction<T>(db: DatabaseSync, operation: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
   try {
+    db.exec("BEGIN IMMEDIATE");
     const result = operation();
     db.exec("COMMIT");
     return result;
@@ -106,12 +106,12 @@ export function validateCredentialSchema(db: DatabaseSync): void {
 }
 
 export function applyMigrations(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);`);
-  const applied = db.prepare("SELECT version FROM opencode_key_rotator_migration WHERE version = ?").get(PLUGIN_SCHEMA_VERSION) as
-    | { version: number | null }
-    | undefined;
-  if (applied?.version === PLUGIN_SCHEMA_VERSION) return;
   withWriteTransaction(db, () => {
+    db.exec(`CREATE TABLE IF NOT EXISTS opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);`);
+    const applied = db.prepare("SELECT version FROM opencode_key_rotator_migration WHERE version = ?").get(PLUGIN_SCHEMA_VERSION) as
+      | { version: number | null }
+      | undefined;
+    if (applied?.version === PLUGIN_SCHEMA_VERSION) return;
     db.exec(`CREATE TABLE IF NOT EXISTS opencode_key_rotator_alias (
       integration_id TEXT NOT NULL, alias TEXT NOT NULL, value TEXT NOT NULL,
       time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
@@ -126,7 +126,7 @@ export function applyMigrations(db: DatabaseSync): void {
 }
 
 export function getCredential(db: DatabaseSync, integrationID: string): CredentialRow | undefined {
-  return db.prepare("SELECT * FROM credential WHERE integration_id = ? ORDER BY time_updated DESC LIMIT 1").get(integrationID) as
+  return db.prepare("SELECT * FROM credential WHERE integration_id = ? ORDER BY time_updated DESC, id DESC LIMIT 1").get(integrationID) as
     | CredentialRow
     | undefined;
 }

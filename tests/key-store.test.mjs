@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createKeyStore } from "../dist/key-store.js";
+import { DatabaseSync } from "../dist/sqlite.js";
+import { applyMigrations } from "../dist/opencode-credential-db.js";
 
 function fixture() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-v2-"));
@@ -47,6 +48,83 @@ test("creates alias tables when the migration version is absent", () => {
   assert.ok(tables.includes("opencode_key_rotator_alias"));
   assert.ok(tables.includes("opencode_key_rotator_active"));
   db.close();
+});
+
+test("rolls back the complete migration when recording its version fails", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  db.exec(`
+    CREATE TABLE opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);
+    CREATE TRIGGER reject_key_rotator_migration
+    BEFORE INSERT ON opencode_key_rotator_migration
+    BEGIN
+      SELECT RAISE(ABORT, 'migration recording failed');
+    END;
+  `);
+
+  assert.throws(() => applyMigrations(db), { code: "DB_ERROR" });
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_alias'").get(), undefined);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_active'").get(), undefined);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM opencode_key_rotator_migration").get().count, 0);
+  db.close();
+});
+
+test("waits for the migration write lock before changing its schema", () => {
+  const dataDir = fixture();
+  const filename = path.join(dataDir, "opencode-next.db");
+  const lock = new DatabaseSync(filename);
+  const contender = new DatabaseSync(filename);
+  lock.exec("BEGIN IMMEDIATE");
+  contender.exec("PRAGMA busy_timeout = 1");
+
+  assert.throws(() => applyMigrations(contender), { code: "BUSY" });
+  contender.close();
+  lock.exec("ROLLBACK");
+  lock.close();
+
+  const db = new DatabaseSync(filename);
+  applyMigrations(db);
+  assert.ok(db.prepare("SELECT version FROM opencode_key_rotator_migration WHERE version = 1").get());
+  db.close();
+});
+
+test("selects the most recently updated credential with a stable id tie-breaker", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  db.prepare("UPDATE credential SET time_updated = ?, active = ? WHERE id = ?").run(5, 0, "cred_one");
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
+    "cred_two",
+    "openai",
+    "Newer connection",
+    JSON.stringify({ type: "key", key: "two" }),
+    0,
+    10,
+    10,
+  );
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
+    "cred_three",
+    "openai",
+    "Same-time connection",
+    JSON.stringify({ type: "key", key: "three" }),
+    1,
+    10,
+    10,
+  );
+  db.close();
+
+  const store = createKeyStore(dataDir);
+  store.saveCurrentProviderKey("openai", "selected", true);
+
+  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  assert.equal(
+    check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "selected").value,
+    JSON.stringify({ type: "key", key: "two" }),
+  );
+  assert.equal(
+    check.prepare("SELECT credential_id FROM opencode_key_rotator_active WHERE integration_id = ?").get("openai").credential_id,
+    "cred_two",
+  );
+  check.close();
 });
 
 test("switch preserves the OpenCode connection label and updates active metadata", () => {

@@ -48,7 +48,7 @@
     "promote:latest": "npm dist-tag add opencode-key-rotator@$npm_package_version latest"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "0.0.0-next-15356",
+    "@opencode-ai/plugin": "0.0.0-next-16420",
     "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {

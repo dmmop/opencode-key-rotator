@@ -32,6 +32,16 @@ npm install -g opencode-key-rotator
 opencode-key-rotator init
 ```
 
+### Runtime compatibility
+
+OpenCode runs the plugin with Bun and does not need additional flags. Node.js 22.5 or newer is also supported. In Node.js 22.5 through 22.12, `node:sqlite` is experimental: the installed `opencode-key-rotator` CLI enables `--experimental-sqlite` through its shebang, while direct package imports require:
+
+```bash
+NODE_OPTIONS=--experimental-sqlite node your-script.mjs
+```
+
+Node.js 22.13 and newer do not require this option.
+
 ## Setup
 
 ### Automatic (recommended)
@@ -80,9 +90,9 @@ Use `opencode-key-rotator manage` for an interactive local workflow that saves t
 
 Use `opencode-key-rotator status` to list aliases, synchronization health, and the latest automatic rotation recorded in `rotation.log.jsonl`.
 
-The server only translates OpenCode events. Rotation policy, cooldowns, switching, and automatic rotation logs live in `rotation.ts`, while SQLite CRUD lives in `key-store.ts`; the CLI and future TUI call the same core operations.
+The server only translates OpenCode events. Rotation policy, cooldowns, switching, and automatic rotation logs live in `rotation.ts`, while SQLite CRUD lives in `key-store.ts`; the CLI and TUI adapter call the same core operations.
 
-The package also keeps a provisional `./tui` V1 adapter for `/key-save`, `/key-switch`, and `/key-status`. It contains only TUI registration/rendering and calls the same core; migration to the final V2 TUI API will be isolated to `src/tui.ts`.
+The `./tui` adapter registers `/key-save`, `/key-switch`, and `/key-status`. It contains only TUI registration and rendering, and calls the same core operations.
 
 ## Configuration
 

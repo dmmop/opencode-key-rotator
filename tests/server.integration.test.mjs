@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../dist/sqlite.js";
 import test from "node:test";
 import { loadConfig } from "../dist/config.js";
 import { createKeyStore } from "../dist/key-store.js";
