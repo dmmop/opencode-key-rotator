@@ -72,7 +72,7 @@ The server plugin and local TUI plugin use separate OpenCode V2 configuration fi
 }
 ```
 
-`init` creates or updates `~/.config/opencode/opencode.json`, `~/.config/opencode/cli.json`, and the sidecar configuration idempotently. Use `--config-dir` to target another OpenCode config directory. A direct path such as `./dist/tui.js` is only needed when developing the plugin locally.
+`init` creates or updates `~/.config/opencode/opencode.json`, `~/.config/opencode/cli.json`, and `~/.config/opencode/opencode-key-rotator.json` idempotently. Use `--config-dir` to target another OpenCode config directory. A direct path such as `./dist/tui.js` is only needed when developing the plugin locally.
 
 ### Uninstall
 
@@ -106,7 +106,7 @@ The `./tui` adapter registers `/key-save`, `/key-switch`, and `/key-status`. It 
 
 ## Configuration
 
-Create a sidecar config file at `~/.config/opencode/opencode-key-rotator/config.json`:
+Create a sidecar config file at `~/.config/opencode/opencode-key-rotator.json`:
 
 ```json
 {
@@ -119,7 +119,7 @@ Create a sidecar config file at `~/.config/opencode/opencode-key-rotator/config.
 
 The config file supports JSONC (comments and trailing commas). Resolution order:
 
-1. `${configDir}/opencode-key-rotator/config.json`
+1. `${configDir}/opencode-key-rotator.json`
 2. Built-in defaults
 
 ## How rotation works

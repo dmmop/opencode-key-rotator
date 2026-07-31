@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions CI workflow with typecheck, build, tests, format check, and runtime smoke tests.
 - GitHub Actions npm publish workflow with provenance attestations.
 - Comprehensive test suite: server integration tests, sanitization tests, CLI tests, and config loader tests.
-- Sidecar configuration file at `~/.config/opencode/opencode-key-rotator/config.json`.
+- Sidecar configuration file at `~/.config/opencode/opencode-key-rotator.json`.
 - Interactive `switch` CLI with optional non-interactive provider and alias flags.
 - Interactive `manage` CLI for save, switch, rename, and delete operations without agent usage.
 - Read-only `status` CLI for aliases, synchronization health, and the latest automatic rotation.

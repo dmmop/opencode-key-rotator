@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { loadConfig, DEFAULT_ROTATION_PATTERNS } from "../dist/config.js";
+import { loadConfig, writeDefaultConfig, DEFAULT_ROTATION_PATTERNS } from "../dist/config.js";
 
 function tempConfigDir() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-key-rotator-config-"));
@@ -28,7 +28,7 @@ test("loadConfig returns defaults when config file does not exist", () => {
 
 test("loadConfig merges partial config with defaults", () => {
   const configDir = tempConfigDir();
-  writeJson(path.join(configDir, "opencode-key-rotator", "config.json"), {
+  writeJson(path.join(configDir, "opencode-key-rotator.json"), {
     rotation: { enabled: false },
   });
 
@@ -38,7 +38,7 @@ test("loadConfig merges partial config with defaults", () => {
 
 test("loadConfig parses custom rotation patterns", () => {
   const configDir = tempConfigDir();
-  writeJson(path.join(configDir, "opencode-key-rotator", "config.json"), {
+  writeJson(path.join(configDir, "opencode-key-rotator.json"), {
     rotation: { patterns: ["custom pattern"] },
   });
 
@@ -49,9 +49,9 @@ test("loadConfig parses custom rotation patterns", () => {
 
 test("loadConfig supports JSONC comments and trailing commas", () => {
   const configDir = tempConfigDir();
-  fs.mkdirSync(path.join(configDir, "opencode-key-rotator"), { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
   fs.writeFileSync(
-    path.join(configDir, "opencode-key-rotator", "config.json"),
+    path.join(configDir, "opencode-key-rotator.json"),
     `{
       // Disable automatic rotation
       "rotation": {
@@ -64,9 +64,20 @@ test("loadConfig supports JSONC comments and trailing commas", () => {
   assert.equal(config.rotation.enabled, false);
 });
 
+test("loads and migrates the legacy sidecar config", () => {
+  const configDir = tempConfigDir();
+  const legacy = path.join(configDir, "opencode-key-rotator", "config.json");
+  writeJson(legacy, { rotation: { enabled: false } });
+
+  assert.equal(loadConfig({ configDir }).rotation.enabled, false);
+  assert.equal(writeDefaultConfig(configDir), path.join(configDir, "opencode-key-rotator.json"));
+  assert.equal(fs.existsSync(legacy), false);
+  assert.equal(loadConfig({ configDir }).rotation.enabled, false);
+});
+
 test("loadConfig throws on invalid regex pattern", () => {
   const configDir = tempConfigDir();
-  writeJson(path.join(configDir, "opencode-key-rotator", "config.json"), {
+  writeJson(path.join(configDir, "opencode-key-rotator.json"), {
     rotation: { patterns: ["[invalid"] },
   });
 

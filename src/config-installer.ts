@@ -25,7 +25,7 @@ export function updateOpenCodeConfigs(options: InstallOptions): ConfigEditResult
   const cli = updatePluginConfig(path.join(configDir, "cli.json"), options.action, TUI_PLUGIN_NAME, "cli");
   if (options.action === "uninstall") return [opencode, cli];
 
-  const sidecar = path.join(configDir, PACKAGE_NAME, "config.json");
+  const sidecar = path.join(configDir, `${PACKAGE_NAME}.json`);
   const existed = fs.existsSync(sidecar);
   writeDefaultConfig(configDir);
   return [

@@ -36,7 +36,7 @@ test("init adds plugin to opencode config idempotently", () => {
 
 test("init preserves an existing key-rotator config", () => {
   const configDir = tempConfigDir();
-  const configFile = path.join(configDir, "opencode-key-rotator", "config.json");
+  const configFile = path.join(configDir, "opencode-key-rotator.json");
   fs.mkdirSync(path.dirname(configFile), { recursive: true });
   fs.writeFileSync(configFile, '{"rotation":{"enabled":false}}\n');
 
@@ -91,7 +91,7 @@ test("default config directory follows XDG_CONFIG_HOME", () => {
       [
         path.join(base, "opencode", "opencode.json"),
         path.join(base, "opencode", "cli.json"),
-        path.join(base, "opencode", "opencode-key-rotator", "config.json"),
+        path.join(base, "opencode", "opencode-key-rotator.json"),
       ],
     );
   } finally {

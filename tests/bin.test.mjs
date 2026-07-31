@@ -70,7 +70,7 @@ test("init creates opencode.json and key-rotator config when missing", () => {
   assert.match(stdout, /Added/);
   assert.equal(fs.existsSync(path.join(configDir, "opencode.json")), true);
 
-  const keyRotatorConfigFile = path.join(configDir, "opencode-key-rotator", "config.json");
+  const keyRotatorConfigFile = path.join(configDir, "opencode-key-rotator.json");
   assert.equal(fs.existsSync(keyRotatorConfigFile), true);
   const keyRotatorConfig = JSON.parse(fs.readFileSync(keyRotatorConfigFile, "utf8"));
   assert.equal(keyRotatorConfig.rotation.enabled, true);

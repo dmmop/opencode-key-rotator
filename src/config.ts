@@ -15,15 +15,22 @@ export const DEFAULT_ROTATION_PATTERNS = ["\\b429\\b", "rate\\s*limit", "quota",
 export type ConfigLoadOptions = { configDir?: string };
 
 export function loadConfig(options?: ConfigLoadOptions): KeyRotatorConfig {
-  const file = path.join(options?.configDir ?? getOpencodeRuntimeDirs().configDir, "opencode-key-rotator", "config.json");
+  const configDir = options?.configDir ?? getOpencodeRuntimeDirs().configDir;
+  const file = resolveConfigFile(configDir);
   return fs.existsSync(file) ? mergeConfig(parseConfigFile(file)) : defaultConfig();
 }
 
 export function writeDefaultConfig(configDir: string): string {
-  const configDirPath = path.join(configDir, "opencode-key-rotator");
-  const configFile = path.join(configDirPath, "config.json");
-  fs.mkdirSync(configDirPath, { recursive: true });
+  const configFile = configPath(configDir);
   if (fs.existsSync(configFile)) return configFile;
+
+  const legacyConfigFile = legacyConfigPath(configDir);
+  if (fs.existsSync(legacyConfigFile)) {
+    fs.renameSync(legacyConfigFile, configFile);
+    return configFile;
+  }
+
+  fs.mkdirSync(configDir, { recursive: true });
 
   const defaultConfig = {
     rotation: {
@@ -32,10 +39,23 @@ export function writeDefaultConfig(configDir: string): string {
     },
   };
 
-  const tmp = path.join(configDirPath, `.config.${process.pid}.${Date.now()}.tmp`);
+  const tmp = path.join(configDir, `.${path.basename(configFile)}.${process.pid}.${Date.now()}.tmp`);
   fs.writeFileSync(tmp, `${JSON.stringify(defaultConfig, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, configFile);
   return configFile;
+}
+
+function resolveConfigFile(configDir: string): string {
+  const primary = configPath(configDir);
+  return fs.existsSync(primary) ? primary : legacyConfigPath(configDir);
+}
+
+function configPath(configDir: string): string {
+  return path.join(configDir, "opencode-key-rotator.json");
+}
+
+function legacyConfigPath(configDir: string): string {
+  return path.join(configDir, "opencode-key-rotator", "config.json");
 }
 
 function parseConfigFile(filePath: string): unknown {
