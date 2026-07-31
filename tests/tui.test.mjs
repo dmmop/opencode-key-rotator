@@ -80,6 +80,7 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
   const selections = ["openai"];
   const prompts = ["personal"];
   const alerts = [];
+  const dialogOptions = [];
   let createLayer;
   const context = {
     keymap: {
@@ -103,6 +104,9 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
         },
         async alert(value) {
           alerts.push(value);
+        },
+        set(value) {
+          dialogOptions.push(value);
         },
       },
       toast: { show() {} },
@@ -134,16 +138,25 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
       "personal",
     );
     await commands[1].run();
-    await commands[2].run();
 
     const check = new DatabaseSync(dbFile);
     assert.equal(
       JSON.parse(check.prepare("SELECT value FROM credential WHERE id = ?").get("cred_openai").value).key,
       "credential-secret-one",
     );
+    check
+      .prepare("UPDATE credential SET value = ?, time_updated = ? WHERE id = ?")
+      .run(JSON.stringify({ type: "key", key: "credential-secret-external" }), 3, "cred_openai");
     check.close();
+
+    await commands[2].run();
     assert.equal(alerts.at(-1).message.includes("personal"), true);
     assert.equal(alerts.at(-1).message.includes("credential-secret"), false);
+    assert.match(alerts.at(-1).message, /Keys  Status/);
+    assert.match(alerts.at(-1).message, /external change/);
+    assert.match(alerts.at(-1).message, /current credentials no longer match the active saved alias/);
+    assert.equal(alerts.at(-1).message.includes("active credentials changed outside key rotator"), false);
+    assert.deepEqual(dialogOptions, [{ size: "large" }]);
   } finally {
     if (originalXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
     else process.env.XDG_DATA_HOME = originalXdgDataHome;

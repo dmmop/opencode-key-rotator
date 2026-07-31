@@ -178,41 +178,45 @@ async function openKeyStatus(context: Context): Promise<void> {
     lines.push(`trigger  : ${formatRotationReason(result.lastDecision.reason)}`);
   }
 
-  await showAlert(context, "Key rotation status", lines.join("\n"));
+  await showAlert(context, "Key rotation status", lines.join("\n"), true);
 }
 
 function formatStatusTable(statuses: KeyStatus[]): string[] {
   const rows = statuses.map((status) => ({
     provider: status.providerID,
     active: status.activeAlias ?? "-",
-    saved: String(status.aliases.length),
+    keys: String(status.aliases.length),
     status: formatProviderHealth(status),
     aliases: status.aliases.length > 0 ? status.aliases.join(", ") : "-",
   }));
   const widths = {
     provider: Math.max("Provider".length, ...rows.map((row) => row.provider.length)),
     active: Math.max("Active".length, ...rows.map((row) => row.active.length)),
-    saved: Math.max("Saved".length, ...rows.map((row) => row.saved.length)),
+    keys: Math.max("Keys".length, ...rows.map((row) => row.keys.length)),
     status: Math.max("Status".length, ...rows.map((row) => row.status.length)),
   };
-  const header = `${pad("Provider", widths.provider)}  ${pad("Active", widths.active)}  ${pad("Saved", widths.saved)}  ${pad("Status", widths.status)}  Aliases`;
-  const divider = `${"-".repeat(widths.provider)}  ${"-".repeat(widths.active)}  ${"-".repeat(widths.saved)}  ${"-".repeat(widths.status)}  -------`;
-  return [
+  const header = `${pad("Provider", widths.provider)}  ${pad("Active", widths.active)}  ${pad("Keys", widths.keys)}  ${pad("Status", widths.status)}  Aliases`;
+  const divider = `${"-".repeat(widths.provider)}  ${"-".repeat(widths.active)}  ${"-".repeat(widths.keys)}  ${"-".repeat(widths.status)}  -------`;
+  const lines = [
     header,
     divider,
     ...rows.map(
       (row) =>
-        `${pad(row.provider, widths.provider)}  ${pad(row.active, widths.active)}  ${pad(row.saved, widths.saved)}  ${pad(row.status, widths.status)}  ${row.aliases}`,
+        `${pad(row.provider, widths.provider)}  ${pad(row.active, widths.active)}  ${pad(row.keys, widths.keys)}  ${pad(row.status, widths.status)}  ${row.aliases}`,
     ),
   ];
+  if (statuses.some((status) => status.synced === false)) {
+    lines.push("", "external change: current credentials no longer match the active saved alias");
+  }
+  return lines;
 }
 
 function formatProviderHealth(status: KeyStatus): string {
   if (status.aliases.length === 0) return "-";
   if (!status.activeAlias) return "no active alias";
-  if (status.synced === false) return "active credentials changed outside key rotator";
+  if (status.synced === false) return "external change";
   if (status.synced === undefined) return "saved keys available";
-  return "ready";
+  return "synced";
 }
 
 function formatRotationReason(reason: string): string {
@@ -234,8 +238,10 @@ function pad(value: string, width: number): string {
   return value.padEnd(width, " ");
 }
 
-async function showAlert(context: Context, title: string, message: string): Promise<void> {
-  await context.ui.dialog.alert({ title, message });
+async function showAlert(context: Context, title: string, message: string, wide = false): Promise<void> {
+  const alert = context.ui.dialog.alert({ title, message });
+  if (wide) context.ui.dialog.set({ size: "large" });
+  await alert;
 }
 
 async function safeCall<T>(operation: () => T | Promise<T>, context: Context): Promise<T | undefined> {

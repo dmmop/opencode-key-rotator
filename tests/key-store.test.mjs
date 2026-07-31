@@ -63,8 +63,14 @@ test("rolls back the complete migration when recording its version fails", () =>
   `);
 
   assert.throws(() => applyMigrations(db), { code: "DB_ERROR" });
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_alias'").get(), undefined);
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_active'").get(), undefined);
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_alias'").get().count,
+    0,
+  );
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_active'").get().count,
+    0,
+  );
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM opencode_key_rotator_migration").get().count, 0);
   db.close();
 });
