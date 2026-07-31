@@ -7,7 +7,7 @@ import { getOpencodeRuntimeDirs } from "./opencode-runtime-paths.js";
 
 export type InstallerAction = "init" | "uninstall";
 export type ConfigEditResult = {
-  kind: "opencode" | "key-rotator";
+  kind: "opencode" | "cli" | "key-rotator";
   path: string;
   changed: boolean;
   message: string;
@@ -15,19 +15,22 @@ export type ConfigEditResult = {
 export type InstallOptions = { action: InstallerAction; configDir?: string };
 
 const PACKAGE_NAME = "opencode-key-rotator";
+const TUI_PLUGIN_NAME = `${PACKAGE_NAME}/tui`;
 const JSON_FORMATTING = { insertSpaces: true, tabSize: 2, eol: "\n" };
 
 export function updateOpenCodeConfigs(options: InstallOptions): ConfigEditResult[] {
   const configDir = resolveConfigDir(options.configDir);
   if (options.action === "init") fs.mkdirSync(configDir, { recursive: true });
-  const result = updateOpenCodeConfig(path.join(configDir, "opencode.json"), options.action);
-  if (options.action === "uninstall") return [result];
+  const opencode = updatePluginConfig(path.join(configDir, "opencode.json"), options.action, PACKAGE_NAME, "opencode");
+  const cli = updatePluginConfig(path.join(configDir, "cli.json"), options.action, TUI_PLUGIN_NAME, "cli");
+  if (options.action === "uninstall") return [opencode, cli];
 
   const sidecar = path.join(configDir, PACKAGE_NAME, "config.json");
   const existed = fs.existsSync(sidecar);
   writeDefaultConfig(configDir);
   return [
-    result,
+    opencode,
+    cli,
     {
       kind: "key-rotator",
       path: sidecar,
@@ -37,41 +40,41 @@ export function updateOpenCodeConfigs(options: InstallOptions): ConfigEditResult
   ];
 }
 
-function updateOpenCodeConfig(file: string, action: InstallerAction): ConfigEditResult {
+function updatePluginConfig(file: string, action: InstallerAction, pluginName: string, kind: ConfigEditResult["kind"]): ConfigEditResult {
   const existed = fs.existsSync(file);
-  if (!existed && action === "uninstall") return { kind: "opencode", path: file, changed: false, message: "Plugin was not installed" };
+  if (!existed && action === "uninstall") return { kind, path: file, changed: false, message: "Plugin was not installed" };
 
   const current = existed ? fs.readFileSync(file, "utf8") : undefined;
-  const next = current === undefined ? createConfig() : editConfig(current, action);
+  const next = current === undefined ? createConfig(pluginName, kind) : editConfig(current, action, pluginName);
   const changed = next !== current;
   if (changed) writeTextAtomic(file, next);
   const message =
     action === "init"
       ? changed
-        ? `Added ${PACKAGE_NAME} to opencode config`
-        : `${PACKAGE_NAME} is already installed`
+        ? `Added ${pluginName} to ${kind} config`
+        : `${pluginName} is already installed`
       : changed
-        ? `Uninstalled ${PACKAGE_NAME} from opencode config`
-        : `${PACKAGE_NAME} was not installed`;
-  return { kind: "opencode", path: file, changed, message };
+        ? `Uninstalled ${pluginName} from ${kind} config`
+        : `${pluginName} was not installed`;
+  return { kind, path: file, changed, message };
 }
 
-function editConfig(content: string, action: InstallerAction): string {
+function editConfig(content: string, action: InstallerAction, pluginName: string): string {
   const root = parseConfigRoot(content);
   const config = getNodeValue(root) as Record<string, unknown>;
   const plugins = Array.isArray(config.plugins) ? config.plugins : [];
   if (action === "init") {
-    if (plugins.some(isKeyRotator)) return content;
-    return applyConfigEdit(content, ["plugins"], [...plugins, PACKAGE_NAME]);
+    if (plugins.some((plugin) => isPlugin(plugin, pluginName))) return content;
+    return applyConfigEdit(content, ["plugins"], [...plugins, pluginName]);
   }
-  const filtered = plugins.filter((plugin) => !isKeyRotator(plugin));
+  const filtered = plugins.filter((plugin) => !isPlugin(plugin, pluginName));
   if (filtered.length === plugins.length) return content;
   return applyConfigEdit(content, ["plugins"], filtered.length > 0 ? filtered : undefined);
 }
 
-function isKeyRotator(plugin: unknown): boolean {
+function isPlugin(plugin: unknown, pluginName: string): boolean {
   const value = typeof plugin === "object" && plugin !== null && "package" in plugin ? plugin.package : plugin;
-  return typeof value === "string" && (value === PACKAGE_NAME || value.endsWith(`/${PACKAGE_NAME}`));
+  return typeof value === "string" && (value === pluginName || value.endsWith(`/${pluginName}`));
 }
 
 function parseConfigRoot(content: string) {
@@ -89,8 +92,9 @@ function applyConfigEdit(content: string, jsonPath: Array<string | number>, valu
   return applyEdits(content, modify(content, jsonPath, value, { formattingOptions: JSON_FORMATTING }));
 }
 
-function createConfig(): string {
-  return `{\n  "$schema": "https://opencode.ai/config.json",\n  "plugins": [\n    "${PACKAGE_NAME}"\n  ]\n}\n`;
+function createConfig(pluginName: string, kind: ConfigEditResult["kind"]): string {
+  const schema = kind === "opencode" ? '  "$schema": "https://opencode.ai/config.json",\n' : "";
+  return `{\n${schema}  "plugins": [\n    "${pluginName}"\n  ]\n}\n`;
 }
 
 function writeTextAtomic(file: string, value: string): void {

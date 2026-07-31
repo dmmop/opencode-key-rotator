@@ -46,7 +46,7 @@ Node.js 22.13 and newer do not require this option.
 
 ### Automatic (recommended)
 
-Run the init command to register the plugin in your OpenCode config and create a default sidecar config:
+Run the init command to register both OpenCode V2 entrypoints and create a default sidecar config:
 
 ```bash
 npx -y opencode-key-rotator init
@@ -54,7 +54,7 @@ npx -y opencode-key-rotator init
 
 ### Manual
 
-Add the plugin to your OpenCode V2 config:
+The server plugin and local TUI plugin use separate OpenCode V2 configuration files. Add both entries, then restart OpenCode:
 
 **opencode.json:**
 
@@ -63,6 +63,16 @@ Add the plugin to your OpenCode V2 config:
   "plugins": ["opencode-key-rotator"],
 }
 ```
+
+**cli.json:**
+
+```jsonc
+{
+  "plugins": ["opencode-key-rotator/tui"],
+}
+```
+
+`init` creates or updates `~/.config/opencode/opencode.json`, `~/.config/opencode/cli.json`, and the sidecar configuration idempotently. Use `--config-dir` to target another OpenCode config directory. A direct path such as `./dist/tui.js` is only needed when developing the plugin locally.
 
 ### Uninstall
 
