@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "../dist/sqlite.js";
-import plugin from "opencode-key-rotator/tui";
+import plugin from "@dmmop/opencode-key-rotator/tui";
 
 test("V2 TUI plugin registers local key commands for the slot lifecycle", async () => {
   assert.equal(plugin.id, "opencode-key-rotator");

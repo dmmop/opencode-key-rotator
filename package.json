@@ -1,9 +1,12 @@
 {
-  "name": "opencode-key-rotator",
+  "name": "@dmmop/opencode-key-rotator",
   "version": "2.0.0",
   "description": "OpenCode v2 plugin that automatically rotates provider API keys on rate limits and quota errors.",
   "author": "dmmop <2412013-dmmop@users.noreply.gitlab.com>",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/dmmop/opencode-key-rotator.git"
@@ -45,7 +48,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "publish:staging": "npm publish --tag=staging",
-    "promote:latest": "npm dist-tag add opencode-key-rotator@$npm_package_version latest"
+    "promote:latest": "npm dist-tag add @dmmop/opencode-key-rotator@$npm_package_version latest"
   },
   "dependencies": {
     "@opencode-ai/plugin": "0.0.0-next-16420",

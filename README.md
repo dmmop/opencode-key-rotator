@@ -1,7 +1,7 @@
 # opencode-key-rotator
 
-[![npm version](https://img.shields.io/npm/v/opencode-key-rotator)](https://www.npmjs.com/package/opencode-key-rotator)
-[![npm downloads](https://img.shields.io/npm/dm/opencode-key-rotator)](https://www.npmjs.com/package/opencode-key-rotator)
+[![npm version](https://img.shields.io/npm/v/%40dmmop%2Fopencode-key-rotator)](https://www.npmjs.com/package/@dmmop/opencode-key-rotator)
+[![npm downloads](https://img.shields.io/npm/dm/%40dmmop%2Fopencode-key-rotator)](https://www.npmjs.com/package/@dmmop/opencode-key-rotator)
 [![CI](https://github.com/dmmop/opencode-key-rotator/actions/workflows/ci.yml/badge.svg)](https://github.com/dmmop/opencode-key-rotator/actions/workflows/ci.yml)
 [![code style: prettier](https://img.shields.io/badge/code_style-prettier-ff69b4.svg)](https://prettier.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -21,13 +21,13 @@ Automatically swaps to the next saved key when OpenCode encounters rate limits (
 ## Installation
 
 ```bash
-npx -y opencode-key-rotator init
+npx -y @dmmop/opencode-key-rotator init
 ```
 
 Or install it globally:
 
 ```bash
-npm install -g opencode-key-rotator
+npm install -g @dmmop/opencode-key-rotator
 opencode-key-rotator init
 ```
 
@@ -48,7 +48,7 @@ Node.js 22.13 and newer do not require this option.
 Run the init command to register both OpenCode V2 entrypoints and create a default sidecar config:
 
 ```bash
-npx -y opencode-key-rotator init
+npx -y @dmmop/opencode-key-rotator init
 ```
 
 ### Manual
@@ -76,7 +76,7 @@ The server plugin and local TUI plugin use separate OpenCode V2 configuration fi
 ### Uninstall
 
 ```bash
-npx -y opencode-key-rotator uninstall
+npx -y @dmmop/opencode-key-rotator uninstall
 ```
 
 Saved keys and rotation logs are preserved on removal.
@@ -169,7 +169,7 @@ A maintainer can trigger a fully automated release from GitHub Actions:
    - Bump the version in `package.json`
    - Create and push a Git tag
    - Create a GitHub Release with auto-generated notes
-   - Publish the package to npm via Trusted Publishing
+   - Publish the package to npm
 
 ## License
 
