@@ -35,7 +35,7 @@ export function createKeyStore(dataDir: string) {
     dataDir: resolvedDataDir,
     keysDir: path.join(resolvedDataDir, "keys"),
     rotationLogFile: path.join(resolvedDataDir, "keys", "rotation.log.jsonl"),
-    dbFile: path.join(resolvedDataDir, "opencode-next.db"),
+    dbFile: path.join(resolvedDataDir, "opencode.db"),
   };
   function ensureKeysDir(): void {
     fs.mkdirSync(paths.keysDir, { recursive: true, mode: 0o700 });

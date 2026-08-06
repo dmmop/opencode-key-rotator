@@ -9,7 +9,7 @@ import { applyMigrations } from "../dist/opencode-credential-db.js";
 
 function fixture() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-v2-"));
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.exec(
     "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
   );
@@ -25,11 +25,11 @@ function fixture() {
   return dataDir;
 }
 
-test("uses opencode-next.db and stores aliases in namespaced tables", () => {
+test("uses opencode.db and stores aliases in namespaced tables", () => {
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
   store.saveCurrentProviderKey("openai", "primary", true);
-  assert.equal(fs.existsSync(path.join(dataDir, "opencode-next.db")), true);
+  assert.equal(fs.existsSync(path.join(dataDir, "opencode.db")), true);
   assert.deepEqual(store.getStatuses()[0].aliases, ["primary"]);
   assert.equal(store.getStatuses()[0].activeAlias, "primary");
 });
@@ -40,7 +40,7 @@ test("creates alias tables when the migration version is absent", () => {
 
   store.saveCurrentProviderKey("openai", "primary", true);
 
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all()
@@ -52,7 +52,7 @@ test("creates alias tables when the migration version is absent", () => {
 
 test("rolls back the complete migration when recording its version fails", () => {
   const dataDir = fixture();
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.exec(`
     CREATE TABLE opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);
     CREATE TRIGGER reject_key_rotator_migration
@@ -77,7 +77,7 @@ test("rolls back the complete migration when recording its version fails", () =>
 
 test("waits for the migration write lock before changing its schema", () => {
   const dataDir = fixture();
-  const filename = path.join(dataDir, "opencode-next.db");
+  const filename = path.join(dataDir, "opencode.db");
   const lock = new DatabaseSync(filename);
   const contender = new DatabaseSync(filename);
   lock.exec("BEGIN IMMEDIATE");
@@ -96,7 +96,7 @@ test("waits for the migration write lock before changing its schema", () => {
 
 test("selects the most recently updated credential with a stable id tie-breaker", () => {
   const dataDir = fixture();
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET time_updated = ?, active = ? WHERE id = ?").run(5, 0, "cred_one");
   db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
     "cred_two",
@@ -121,7 +121,7 @@ test("selects the most recently updated credential with a stable id tie-breaker"
   const store = createKeyStore(dataDir);
   store.saveCurrentProviderKey("openai", "selected", true);
 
-  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.equal(
     check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "selected").value,
     JSON.stringify({ type: "key", key: "two" }),
@@ -137,7 +137,7 @@ test("switch preserves the OpenCode connection label and updates active metadata
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
   store.saveCurrentProviderKey("openai", "one", true);
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET connector_id = ?, method_id = ?, active = ? WHERE id = ?").run("connector", "method", 1, "cred_one");
   db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)").run(
     "cred_older",
@@ -156,7 +156,7 @@ test("switch preserves the OpenCode connection label and updates active metadata
   );
   db.close();
   store.switchProviderKey("openai", "two");
-  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.equal(check.prepare("SELECT label FROM credential WHERE integration_id = 'openai'").get().label, "Connection");
   const credential = check.prepare("SELECT connector_id, method_id, active FROM credential WHERE id = 'cred_one'").get();
   assert.equal(credential.connector_id, "connector");
@@ -179,7 +179,7 @@ test("status reports stale active metadata without deleting it", () => {
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
   store.saveCurrentProviderKey("openai", "one", true);
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET value = ? WHERE integration_id = ?").run(JSON.stringify({ type: "key", key: "changed" }), "openai");
   db.close();
 
@@ -187,7 +187,7 @@ test("status reports stale active metadata without deleting it", () => {
   assert.equal(status.activeAlias, "one");
   assert.equal(status.synced, false);
 
-  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.equal(check.prepare("SELECT COUNT(*) AS count FROM opencode_key_rotator_active").get().count, 1);
   check.close();
 });
@@ -201,7 +201,7 @@ test("automatic rotation preserves the previous alias and active credential row"
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
   store.saveCurrentProviderKey("openai", "one", true);
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, ?, ?)").run(
     "openai",
     "two",
@@ -217,7 +217,7 @@ test("automatic rotation preserves the previous alias and active credential row"
     activeAlias: "two",
   });
 
-  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.equal(
     check.prepare("SELECT value FROM credential WHERE id = 'cred_one'").get().value,
     JSON.stringify({ type: "key", key: "two" }),
@@ -253,12 +253,12 @@ test("switch preserves refreshed OAuth credentials after OpenCode replaces the c
     access: "other-access",
     metadata: { accountID: "account-other" },
   };
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET value = ? WHERE id = ?").run(JSON.stringify(initial), "cred_one");
   db.close();
   store.saveCurrentProviderKey("openai", "personal", true);
 
-  const replaced = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const replaced = new DatabaseSync(path.join(dataDir, "opencode.db"));
   replaced.prepare("DELETE FROM credential WHERE id = ?").run("cred_one");
   replaced
     .prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)")
@@ -273,7 +273,7 @@ test("switch preserves refreshed OAuth credentials after OpenCode replaces the c
     activeAlias: "other",
   });
 
-  const check = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.deepEqual(
     JSON.parse(
       check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "personal").value,

@@ -60,7 +60,7 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
   const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-key-rotator-tui-"));
   const dataDir = path.join(xdgDataHome, "opencode");
   fs.mkdirSync(dataDir);
-  const dbFile = path.join(dataDir, "opencode-next.db");
+  const dbFile = path.join(dataDir, "opencode.db");
   const db = new DatabaseSync(dbFile);
   db.exec(
     "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",

@@ -13,7 +13,7 @@ function fixture(aliasValues = { primary: "primary", secondary: "secondary" }) {
   const dataDir = path.join(base, "data", "opencode");
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const dbFile = path.join(dataDir, "opencode-next.db");
+  const dbFile = path.join(dataDir, "opencode.db");
   const db = new DatabaseSync(dbFile);
   db.exec(
     "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
@@ -55,7 +55,7 @@ function withDataHome(base, callback) {
 }
 
 function currentKey(dataDir) {
-  const db = new DatabaseSync(path.join(dataDir, "opencode-next.db"));
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   const row = db.prepare("SELECT value FROM credential WHERE integration_id = ?").get("openai");
   db.close();
   return JSON.parse(row.value).key;

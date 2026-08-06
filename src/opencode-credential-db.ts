@@ -43,7 +43,7 @@ export function resolveCredentialDbPath(dataDir: string, env: NodeJS.ProcessEnv 
   const override = env.OPENCODE_DB?.trim();
   if (override === ":memory:") throw new KeyStoreError("DB_INVALID", "OPENCODE_DB=:memory: cannot share OpenCode's database");
   if (override) return path.isAbsolute(override) ? override : path.resolve(dataDir, override);
-  return path.join(path.resolve(dataDir), "opencode-next.db");
+  return path.join(path.resolve(dataDir), "opencode.db");
 }
 
 export function openCredentialDb(dataDir: string, env: NodeJS.ProcessEnv = process.env): DatabaseSync {

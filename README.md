@@ -135,7 +135,7 @@ The config file supports JSONC (comments and trailing commas). Resolution order:
 
 ```
 ~/.local/share/opencode/
-  opencode-next.db                 # OpenCode credentials plus plugin alias metadata
+  opencode.db                 # OpenCode credentials plus plugin alias metadata
   keys/
     rotation.log.jsonl             # Rotation decisions (JSON Lines)
 ```
