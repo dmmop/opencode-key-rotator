@@ -10,37 +10,40 @@ type RotationDecision = { providerID?: string; reason: string };
 const plugin = {
   id,
   setup(context) {
-    return context.ui.slot("app", () => {
-      context.keymap.layer(() => ({
-        mode: "global",
-        commands: [
-          {
-            id: "key_rotator.save",
-            title: "Save current provider key",
-            group: "Key Rotator",
-            palette: true,
-            slash: { name: "key-save" },
-            run: () => openSaveKey(context),
-          },
-          {
-            id: "key_rotator.switch",
-            title: "Switch active provider key",
-            group: "Key Rotator",
-            palette: true,
-            slash: { name: "key-switch" },
-            run: () => openKeySwitch(context),
-          },
-          {
-            id: "key_rotator.status",
-            title: "Show key rotation status",
-            group: "Key Rotator",
-            palette: true,
-            slash: { name: "key-status" },
-            run: () => openKeyStatus(context),
-          },
-        ],
-      }));
-      return null;
+    return context.ui.slot({
+      append: "app",
+      render: () => {
+        context.keymap.layer(() => ({
+          mode: "global",
+          commands: [
+            {
+              id: "key_rotator.save",
+              title: "Save current provider key",
+              group: "Key Rotator",
+              palette: true,
+              slash: { name: "key-save" },
+              run: () => openSaveKey(context),
+            },
+            {
+              id: "key_rotator.switch",
+              title: "Switch active provider key",
+              group: "Key Rotator",
+              palette: true,
+              slash: { name: "key-switch" },
+              run: () => openKeySwitch(context),
+            },
+            {
+              id: "key_rotator.status",
+              title: "Show key rotation status",
+              group: "Key Rotator",
+              palette: true,
+              slash: { name: "key-status" },
+              run: () => openKeyStatus(context),
+            },
+          ],
+        }));
+        return null;
+      },
     });
   },
 } satisfies Definition;

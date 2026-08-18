@@ -10,6 +10,7 @@ test("V2 TUI plugin registers local key commands for the slot lifecycle", async 
   assert.equal(plugin.id, "opencode-key-rotator");
 
   let createLayer;
+  let slotClaim;
   let activeSlots = 0;
   const context = {
     keymap: {
@@ -18,10 +19,10 @@ test("V2 TUI plugin registers local key commands for the slot lifecycle", async 
       },
     },
     ui: {
-      slot(name, render) {
-        assert.equal(name, "app");
+      slot(claim) {
+        assert.equal(claim.append, "app");
+        slotClaim = claim;
         activeSlots += 1;
-        render({});
         return () => {
           activeSlots -= 1;
         };
@@ -31,6 +32,8 @@ test("V2 TUI plugin registers local key commands for the slot lifecycle", async 
 
   const cleanup = await plugin.setup(context);
 
+  assert.equal(createLayer, undefined);
+  assert.equal(slotClaim.render(), null);
   const layer = createLayer();
   assert.equal(layer.mode, "global");
   const commands = layer.commands;
@@ -89,8 +92,9 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
       },
     },
     ui: {
-      slot(_name, render) {
-        render({});
+      slot(claim) {
+        assert.equal(claim.append, "app");
+        assert.equal(claim.render(), null);
       },
       dialog: {
         async select() {
