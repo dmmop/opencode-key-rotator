@@ -17,14 +17,6 @@ const plugin = {
           mode: "global",
           commands: [
             {
-              id: "key_rotator.save",
-              title: "Save current provider key",
-              group: "Key Rotator",
-              palette: true,
-              slash: { name: "key-save" },
-              run: () => openSaveKey(context),
-            },
-            {
               id: "key_rotator.switch",
               title: "Switch active provider key",
               group: "Key Rotator",
@@ -48,68 +40,6 @@ const plugin = {
   },
 } satisfies Definition;
 
-async function openSaveKey(context: Context): Promise<void> {
-  const providers = await safeCall(() => getStore().listProviderIDs(), context);
-  if (!providers || providers.length === 0) {
-    await showAlert(context, "No providers", "No active provider credentials or saved keys were found.");
-    return;
-  }
-
-  const providerID = await context.ui.dialog.select({
-    title: "Save provider key",
-    placeholder: "Choose provider",
-    options: providers.map((value) => ({ title: value, value })),
-  });
-  if (providerID !== undefined) await askAlias(context, providerID);
-}
-
-async function askAlias(context: Context, providerID: string): Promise<void> {
-  const alias = await context.ui.dialog.prompt({
-    title: `Alias for ${providerID}`,
-    placeholder: "personal, work, backup...",
-  });
-  if (alias === undefined) return;
-
-  const cleanAlias = alias.trim();
-  if (!cleanAlias) {
-    await showAlert(context, "Missing alias", "Alias cannot be empty.");
-    return;
-  }
-
-  const exists = await safeCall(
-    () =>
-      getStore()
-        .listKeys(providerID)
-        .some((key) => key.alias === cleanAlias),
-    context,
-  );
-  if (exists === undefined) return;
-  if (exists) {
-    await confirmOverwrite(context, providerID, cleanAlias);
-    return;
-  }
-  await saveKey(context, providerID, cleanAlias);
-}
-
-async function confirmOverwrite(context: Context, providerID: string, alias: string): Promise<void> {
-  const confirmed = await context.ui.dialog.confirm({
-    title: "Overwrite saved key?",
-    message: `${providerID}/${alias} already exists. Overwrite it with the currently active credentials?`,
-  });
-  if (confirmed) await saveKey(context, providerID, alias);
-}
-
-async function saveKey(context: Context, providerID: string, alias: string): Promise<void> {
-  const saved = await safeCall(() => getStore().saveCurrentProviderKey(providerID, alias, true), context);
-  if (!saved) return;
-  context.ui.toast.show({
-    variant: "success",
-    title: "Key saved",
-    message: `${providerID}/${alias} saved as active.`,
-    duration: TOAST_DURATION_MS,
-  });
-}
-
 async function openKeySwitch(context: Context): Promise<void> {
   const providers = await safeCall(
     () =>
@@ -119,7 +49,7 @@ async function openKeySwitch(context: Context): Promise<void> {
     context,
   );
   if (!providers || providers.length === 0) {
-    await showAlert(context, "No saved keys", "No provider has multiple saved keys to switch between.");
+    await showAlert(context, "No alternative connections", "No provider has multiple OpenCode connections to switch between.");
     return;
   }
 
@@ -136,20 +66,23 @@ async function openKeySwitch(context: Context): Promise<void> {
 }
 
 async function chooseAlias(context: Context, status: KeyStatus): Promise<void> {
-  const switchableAliases = status.aliases.filter((alias) => alias !== status.activeAlias);
-  if (switchableAliases.length === 0) {
-    await showAlert(context, "No alternative keys", `${status.providerID} has no alternative saved keys.`);
+  const activeID = getStore().readActiveState().providers[status.providerID]?.credentialID;
+  const switchableKeys = getStore()
+    .listKeys(status.providerID)
+    .filter((key) => key.credentialID !== activeID);
+  if (switchableKeys.length === 0) {
+    await showAlert(context, "No alternative connections", `${status.providerID} has no alternative OpenCode connections.`);
     return;
   }
 
-  const alias = await context.ui.dialog.select({
+  const credentialID = await context.ui.dialog.select({
     title: `Switch ${status.providerID}`,
     placeholder: "Choose alias",
-    options: switchableAliases.map((value) => ({ title: value, value })),
+    options: switchableKeys.map((key) => ({ title: key.displayAlias, value: key.credentialID })),
   });
-  if (alias === undefined) return;
+  if (credentialID === undefined) return;
 
-  const result = await safeCall(() => getStore().switchProviderKey(status.providerID, alias), context);
+  const result = await safeCall(() => getStore().switchProviderKeyByID(status.providerID, credentialID), context);
   if (!result) return;
   context.ui.toast.show({
     variant: "success",
@@ -172,7 +105,7 @@ async function openKeyStatus(context: Context): Promise<void> {
 
   const lines =
     result.statuses.length === 0
-      ? ["No provider keys saved yet.", "", "Use /key-save after /connect to save the current provider credentials."]
+      ? ["No OpenCode connections found.", "", "Add a provider connection with OpenCode, then try again."]
       : formatStatusTable(result.statuses);
 
   if (result.lastDecision) {
@@ -208,18 +141,13 @@ function formatStatusTable(statuses: KeyStatus[]): string[] {
         `${pad(row.provider, widths.provider)}  ${pad(row.active, widths.active)}  ${pad(row.keys, widths.keys)}  ${pad(row.status, widths.status)}  ${row.aliases}`,
     ),
   ];
-  if (statuses.some((status) => status.synced === false)) {
-    lines.push("", "external change: current credentials no longer match the active saved alias");
-  }
   return lines;
 }
 
 function formatProviderHealth(status: KeyStatus): string {
   if (status.aliases.length === 0) return "-";
   if (!status.activeAlias) return "no active alias";
-  if (status.synced === false) return "external change";
-  if (status.synced === undefined) return "saved keys available";
-  return "synced";
+  return "ready";
 }
 
 function formatRotationReason(reason: string): string {

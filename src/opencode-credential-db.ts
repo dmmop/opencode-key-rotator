@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { KeyStoreError } from "./errors.js";
 import { DatabaseSync } from "./sqlite.js";
 
-export const PLUGIN_SCHEMA_VERSION = 1;
 export type CredentialValue =
   | {
       type: "oauth";
@@ -59,7 +58,6 @@ export function openCredentialDb(dataDir: string, env: NodeJS.ProcessEnv = proce
     db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     if (filename !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
     validateCredentialSchema(db);
-    applyMigrations(db);
     return db;
   } catch (error) {
     db.close();
@@ -105,30 +103,10 @@ export function validateCredentialSchema(db: DatabaseSync): void {
   if (names.size !== columns.length) throw new KeyStoreError("DB_SCHEMA", "Unsupported credential schema");
 }
 
-export function applyMigrations(db: DatabaseSync): void {
-  withWriteTransaction(db, () => {
-    db.exec(`CREATE TABLE IF NOT EXISTS opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);`);
-    const applied = db.prepare("SELECT version FROM opencode_key_rotator_migration WHERE version = ?").get(PLUGIN_SCHEMA_VERSION) as
-      | { version: number | null }
-      | undefined;
-    if (applied?.version === PLUGIN_SCHEMA_VERSION) return;
-    db.exec(`CREATE TABLE IF NOT EXISTS opencode_key_rotator_alias (
-      integration_id TEXT NOT NULL, alias TEXT NOT NULL, value TEXT NOT NULL,
-      time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
-      PRIMARY KEY (integration_id, alias));
-    CREATE TABLE IF NOT EXISTS opencode_key_rotator_active (
-      integration_id TEXT PRIMARY KEY, credential_id TEXT NOT NULL, alias TEXT NOT NULL,
-      time_updated INTEGER NOT NULL,
-      FOREIGN KEY (integration_id, alias) REFERENCES opencode_key_rotator_alias(integration_id, alias)
-        ON UPDATE CASCADE ON DELETE RESTRICT);`);
-    db.prepare("INSERT INTO opencode_key_rotator_migration(version, time_applied) VALUES (?, ?)").run(PLUGIN_SCHEMA_VERSION, Date.now());
-  });
-}
-
 export function getCredential(db: DatabaseSync, integrationID: string): CredentialRow | undefined {
-  return db.prepare("SELECT * FROM credential WHERE integration_id = ? ORDER BY time_updated DESC, id DESC LIMIT 1").get(integrationID) as
-    | CredentialRow
-    | undefined;
+  return db
+    .prepare("SELECT * FROM credential WHERE integration_id = ? AND active = 1 ORDER BY time_updated DESC, id DESC LIMIT 1")
+    .get(integrationID) as CredentialRow | undefined;
 }
 
 export function parseCredentialValue(raw: string): CredentialValue {
@@ -153,10 +131,6 @@ export function parseCredentialValue(raw: string): CredentialValue {
   )
     return value as CredentialValue;
   throw new KeyStoreError("CREDENTIAL_INVALID", "OpenCode credential value has an invalid shape");
-}
-
-export function serializeCredentialValue(value: CredentialValue): string {
-  return JSON.stringify(value);
 }
 
 export function dbError(error: unknown, fallback?: string): KeyStoreError {

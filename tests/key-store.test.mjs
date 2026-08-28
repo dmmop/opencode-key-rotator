@@ -5,280 +5,214 @@ import path from "node:path";
 import test from "node:test";
 import { createKeyStore } from "../dist/key-store.js";
 import { DatabaseSync } from "../dist/sqlite.js";
-import { applyMigrations } from "../dist/opencode-credential-db.js";
 
-function fixture() {
+function fixture(includeSecondary = true) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-v2-"));
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.exec(
     "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
   );
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)").run(
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
     "cred_one",
     "openai",
-    "Connection",
+    "primary",
     JSON.stringify({ type: "key", key: "one" }),
     1,
     1,
+    1,
   );
+  if (includeSecondary)
+    db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "cred_two",
+      "openai",
+      "secondary",
+      JSON.stringify({ type: "key", key: "two" }),
+      "connector",
+      "method",
+      0,
+      2,
+      2,
+    );
   db.close();
   return dataDir;
 }
 
-test("uses opencode.db and stores aliases in namespaced tables", () => {
+test("uses native OpenCode connections without creating auxiliary tables", () => {
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "primary", true);
-  assert.equal(fs.existsSync(path.join(dataDir, "opencode.db")), true);
-  assert.deepEqual(store.getStatuses()[0].aliases, ["primary"]);
-  assert.equal(store.getStatuses()[0].activeAlias, "primary");
-});
-
-test("creates alias tables when the migration version is absent", () => {
-  const dataDir = fixture();
-  const store = createKeyStore(dataDir);
-
-  store.saveCurrentProviderKey("openai", "primary", true);
-
+  assert.deepEqual(store.getStatuses()[0], {
+    providerID: "openai",
+    activeAlias: "primary",
+    aliases: ["primary", "secondary"],
+    synced: true,
+    connected: true,
+  });
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  const tables = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-    .all()
-    .map((row) => row.name);
-  assert.ok(tables.includes("opencode_key_rotator_alias"));
-  assert.ok(tables.includes("opencode_key_rotator_active"));
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+  assert.deepEqual(
+    tables.map((row) => row.name),
+    ["credential"],
+  );
   db.close();
 });
 
-test("rolls back the complete migration when recording its version fails", () => {
-  const dataDir = fixture();
-  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.exec(`
-    CREATE TABLE opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);
-    CREATE TRIGGER reject_key_rotator_migration
-    BEFORE INSERT ON opencode_key_rotator_migration
-    BEGIN
-      SELECT RAISE(ABORT, 'migration recording failed');
-    END;
-  `);
-
-  assert.throws(() => applyMigrations(db), { code: "DB_ERROR" });
-  assert.equal(
-    db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_alias'").get().count,
-    0,
-  );
-  assert.equal(
-    db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'opencode_key_rotator_active'").get().count,
-    0,
-  );
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM opencode_key_rotator_migration").get().count, 0);
-  db.close();
-});
-
-test("waits for the migration write lock before changing its schema", () => {
-  const dataDir = fixture();
-  const filename = path.join(dataDir, "opencode.db");
-  const lock = new DatabaseSync(filename);
-  const contender = new DatabaseSync(filename);
-  lock.exec("BEGIN IMMEDIATE");
-  contender.exec("PRAGMA busy_timeout = 1");
-
-  assert.throws(() => applyMigrations(contender), { code: "BUSY" });
-  contender.close();
-  lock.exec("ROLLBACK");
-  lock.close();
-
-  const db = new DatabaseSync(filename);
-  applyMigrations(db);
-  assert.ok(db.prepare("SELECT version FROM opencode_key_rotator_migration WHERE version = 1").get());
-  db.close();
-});
-
-test("selects the most recently updated credential with a stable id tie-breaker", () => {
-  const dataDir = fixture();
-  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.prepare("UPDATE credential SET time_updated = ?, active = ? WHERE id = ?").run(5, 0, "cred_one");
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
-    "cred_two",
-    "openai",
-    "Newer connection",
-    JSON.stringify({ type: "key", key: "two" }),
-    0,
-    10,
-    10,
-  );
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
-    "cred_three",
-    "openai",
-    "Same-time connection",
-    JSON.stringify({ type: "key", key: "three" }),
-    1,
-    10,
-    10,
-  );
-  db.close();
-
-  const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "selected", true);
-
-  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  assert.equal(
-    check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "selected").value,
-    JSON.stringify({ type: "key", key: "two" }),
-  );
-  assert.equal(
-    check.prepare("SELECT credential_id FROM opencode_key_rotator_active WHERE integration_id = ?").get("openai").credential_id,
-    "cred_two",
-  );
-  check.close();
-});
-
-test("switch preserves the OpenCode connection label and updates active metadata", () => {
+test("switch activates the selected native connection without changing credential values", () => {
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "one", true);
+  assert.deepEqual(store.switchProviderKey("openai", "secondary"), {
+    providerID: "openai",
+    previousAlias: "primary",
+    activeAlias: "secondary",
+  });
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.prepare("UPDATE credential SET connector_id = ?, method_id = ?, active = ? WHERE id = ?").run("connector", "method", 1, "cred_one");
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)").run(
-    "cred_older",
-    "openai",
-    "Older connection",
-    JSON.stringify({ type: "key", key: "older" }),
-    0,
-    0,
-  );
-  db.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, ?, ?)").run(
-    "openai",
-    "two",
-    JSON.stringify({ type: "key", key: "two" }),
-    2,
-    2,
-  );
+  const rows = db.prepare("SELECT id, value, connector_id, method_id, active FROM credential ORDER BY id").all();
+  assert.equal(rows[0].active, 0);
+  assert.equal(JSON.parse(rows[0].value).key, "one");
+  assert.equal(rows[1].active, 1);
+  assert.equal(JSON.parse(rows[1].value).key, "two");
+  assert.equal(rows[1].connector_id, "connector");
+  assert.equal(rows[1].method_id, "method");
   db.close();
-  store.switchProviderKey("openai", "two");
-  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  assert.equal(check.prepare("SELECT label FROM credential WHERE integration_id = 'openai'").get().label, "Connection");
-  const credential = check.prepare("SELECT connector_id, method_id, active FROM credential WHERE id = 'cred_one'").get();
-  assert.equal(credential.connector_id, "connector");
-  assert.equal(credential.method_id, "method");
-  assert.equal(credential.active, 1);
-  assert.equal(check.prepare("SELECT COUNT(*) AS count FROM credential WHERE integration_id = 'openai'").get().count, 2);
-  assert.equal(store.readActiveAliases().openai, "two");
-  check.close();
 });
 
-test("active aliases cannot be deleted and alias collisions are rejected", () => {
-  const dataDir = fixture();
-  const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "one", true);
-  assert.throws(() => store.deleteProviderKey("openai", "one"), { code: "ACTIVE_ALIAS" });
-  assert.throws(() => store.renameProviderKey("openai", "one", "one"), { code: "ALIAS_COLLISION" });
-});
-
-test("status reports stale active metadata without deleting it", () => {
-  const dataDir = fixture();
-  const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "one", true);
-  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.prepare("UPDATE credential SET value = ? WHERE integration_id = ?").run(JSON.stringify({ type: "key", key: "changed" }), "openai");
-  db.close();
-
-  const status = store.getStatuses()[0];
-  assert.equal(status.activeAlias, "one");
-  assert.equal(status.synced, false);
-
-  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  assert.equal(check.prepare("SELECT COUNT(*) AS count FROM opencode_key_rotator_active").get().count, 1);
-  check.close();
-});
-
-test("rename rejects a missing source alias", () => {
+test("automatic rotation follows native connection IDs", () => {
   const store = createKeyStore(fixture());
-  assert.throws(() => store.renameProviderKey("openai", "missing", "renamed"), { code: "NOT_CONNECTED" });
+  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_two"]), {
+    providerID: "openai",
+    previousAlias: "primary",
+    activeAlias: "secondary",
+  });
+  assert.equal(store.readActiveAliases().openai, "secondary");
 });
 
-test("automatic rotation preserves the previous alias and active credential row", () => {
+test("manual switching does not change labels, values, or connection rows", () => {
   const dataDir = fixture();
   const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "one", true);
+  store.switchProviderKey("openai", "secondary");
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, ?, ?)").run(
-    "openai",
-    "two",
-    JSON.stringify({ type: "key", key: "two" }),
-    2,
-    2,
-  );
+  const rows = db.prepare("SELECT id, label, value FROM credential ORDER BY id").all();
   db.close();
-
-  assert.deepEqual(store.switchProviderKeyToNext("openai", ["two"]), {
-    providerID: "openai",
-    previousAlias: "one",
-    activeAlias: "two",
-  });
-
-  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  assert.equal(
-    check.prepare("SELECT value FROM credential WHERE id = 'cred_one'").get().value,
-    JSON.stringify({ type: "key", key: "two" }),
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.label, JSON.parse(row.value).key]),
+    [
+      ["cred_one", "primary", "one"],
+      ["cred_two", "secondary", "two"],
+    ],
   );
-  assert.equal(
-    check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "one").value,
-    JSON.stringify({ type: "key", key: "one" }),
-  );
-  assert.equal(check.prepare("SELECT COUNT(*) AS count FROM credential WHERE integration_id = 'openai'").get().count, 1);
-  check.close();
 });
 
-test("switch preserves refreshed OAuth credentials after OpenCode replaces the credential row", () => {
-  const dataDir = fixture();
-  const store = createKeyStore(dataDir);
-  const initial = {
-    type: "oauth",
-    methodID: "chatgpt-browser",
-    refresh: "old-refresh",
-    access: "old-access",
-    expires: 1,
-    metadata: { accountID: "account-personal" },
-  };
-  const refreshed = {
-    ...initial,
-    refresh: "new-refresh",
-    access: "new-access",
-    expires: 2,
-  };
-  const other = {
-    ...initial,
-    refresh: "other-refresh",
-    access: "other-access",
-    metadata: { accountID: "account-other" },
-  };
+test("a sole native connection with active null is not treated as active", () => {
+  const dataDir = fixture(false);
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  db.prepare("UPDATE credential SET value = ? WHERE id = ?").run(JSON.stringify(initial), "cred_one");
+  db.prepare("UPDATE credential SET active = NULL WHERE id = ?").run("cred_one");
   db.close();
-  store.saveCurrentProviderKey("openai", "personal", true);
+  const store = createKeyStore(dataDir);
+  assert.equal(store.readActiveAliases().openai, undefined);
+  assert.equal(store.getStatuses()[0].activeAlias, undefined);
+});
 
-  const replaced = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  replaced.prepare("DELETE FROM credential WHERE id = ?").run("cred_one");
-  replaced
-    .prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)")
-    .run("cred_refreshed", "openai", "default", JSON.stringify(refreshed), 2, 2);
-  replaced.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, ?, ?)").run("openai", "other", JSON.stringify(other), 2, 2);
-  replaced.close();
+test("a sole native connection with active zero is not treated as active", () => {
+  const dataDir = fixture(false);
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET active = 0 WHERE id = ?").run("cred_one");
+  db.close();
+  assert.equal(createKeyStore(dataDir).readActiveAliases().openai, undefined);
+});
 
-  assert.equal(store.getStatuses()[0].activeAlias, "personal");
-  assert.deepEqual(store.switchProviderKey("openai", "other"), {
+test("label and credential ID targets remain distinct", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET label = ? WHERE id = ?").run("cred_two", "cred_one");
+  db.close();
+
+  const store = createKeyStore(dataDir);
+  assert.equal(store.switchProviderKey("openai", "cred_two").activeAlias, "cred_two");
+  assert.equal(store.switchProviderKeyByID("openai", "cred_two").activeAlias, "secondary");
+});
+
+test("duplicate labels use credential IDs for manual and automatic selection", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET label = ? WHERE id = ?").run("shared", "cred_one");
+  db.prepare("UPDATE credential SET label = ? WHERE id = ?").run("shared", "cred_two");
+  db.close();
+
+  const store = createKeyStore(dataDir);
+  const keys = store.listKeys("openai");
+  assert.deepEqual(
+    keys.map((key) => [key.credentialID, key.displayAlias]),
+    [
+      ["cred_one", "shared (1)"],
+      ["cred_two", "shared (2)"],
+    ],
+  );
+  assert.throws(() => store.switchProviderKey("openai", "shared"), /ambiguous/);
+  assert.deepEqual(store.switchProviderKeyByID("openai", "cred_two"), {
     providerID: "openai",
-    previousAlias: "personal",
-    activeAlias: "other",
+    previousAlias: "shared",
+    activeAlias: "shared",
   });
+  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_one"]), {
+    providerID: "openai",
+    previousAlias: "shared",
+    activeAlias: "shared",
+  });
+});
 
+test("manual switching recovers a provider with multiple inactive connections", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET active = NULL WHERE id = ?").run("cred_one");
+  db.prepare("UPDATE credential SET active = 0 WHERE id = ?").run("cred_two");
+  db.close();
+
+  const store = createKeyStore(dataDir);
+  assert.equal(store.readActiveAliases().openai, undefined);
+  assert.deepEqual(store.switchProviderKeyByID("openai", "cred_two"), {
+    providerID: "openai",
+    previousAlias: undefined,
+    activeAlias: "secondary",
+  });
   const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
   assert.deepEqual(
-    JSON.parse(
-      check.prepare("SELECT value FROM opencode_key_rotator_alias WHERE integration_id = ? AND alias = ?").get("openai", "personal").value,
-    ),
-    refreshed,
+    check
+      .prepare("SELECT id FROM credential WHERE active = 1")
+      .all()
+      .map((row) => row.id),
+    ["cred_two"],
+  );
+  check.close();
+});
+
+test("automatic rotation does not activate a connection when none is active", () => {
+  const dataDir = fixture();
+  const store = createKeyStore(dataDir);
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET active = 0 WHERE integration_id = ?").run("openai");
+  db.close();
+
+  assert.equal(store.switchProviderKeyToNext("openai", ["cred_one", "cred_two"]), undefined);
+  assert.equal(store.readActiveAliases().openai, undefined);
+});
+
+test("switching resolves multiple active connections to the selected connection", () => {
+  const dataDir = fixture();
+  const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  db.prepare("UPDATE credential SET active = 1 WHERE integration_id = ?").run("openai");
+  db.close();
+
+  assert.deepEqual(createKeyStore(dataDir).switchProviderKeyByID("openai", "cred_one"), {
+    providerID: "openai",
+    previousAlias: "secondary",
+    activeAlias: "primary",
+  });
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  assert.deepEqual(
+    check
+      .prepare("SELECT id FROM credential WHERE active = 1")
+      .all()
+      .map((row) => row.id),
+    ["cred_one"],
   );
   check.close();
 });

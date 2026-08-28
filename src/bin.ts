@@ -11,6 +11,7 @@ type CliOptions = {
   dataDir?: string;
   providerID?: string;
   alias?: string;
+  credentialID?: string;
   help: boolean;
 };
 
@@ -41,7 +42,7 @@ async function main(): Promise<void> {
   }
 
   console.log("Restart OpenCode for plugin changes to take effect.");
-  if (options.action === "uninstall") console.log("Saved aliases and rotation logs were preserved.");
+  if (options.action === "uninstall") console.log("OpenCode connections and rotation logs were preserved.");
 }
 
 function parseArgs(args: string[]): CliOptions {
@@ -64,6 +65,9 @@ function parseArgs(args: string[]): CliOptions {
     } else if (arg === "--alias") {
       options.alias = requireValue(rest, index, arg);
       index += 1;
+    } else if (arg === "--credential-id") {
+      options.credentialID = requireValue(rest, index, arg);
+      index += 1;
     } else if (arg === "--data-dir") {
       options.dataDir = requireValue(rest, index, arg);
       index += 1;
@@ -72,13 +76,14 @@ function parseArgs(args: string[]): CliOptions {
     }
   }
 
+  if (options.alias && options.credentialID) throw new Error("--alias and --credential-id cannot be used together");
   return options;
 }
 
 async function switchKey(options: CliOptions): Promise<void> {
   const store = createKeyStore(options.dataDir ?? getOpencodeRuntimeDirs().dataDir);
   const statuses = store.getStatuses().filter((status) => status.connected && status.aliases.length > 0);
-  if (statuses.length === 0) throw new Error("No connected providers with saved aliases were found");
+  if (statuses.length === 0) throw new Error("No providers with multiple OpenCode connections were found");
 
   let readline: Interface | undefined;
   try {
@@ -90,8 +95,8 @@ async function switchKey(options: CliOptions): Promise<void> {
         statuses.map((status) => status.providerID),
       ));
     const status = statuses.find((item) => item.providerID === providerID);
-    if (!status) throw new Error(`Provider '${providerID}' is not connected or has no saved aliases`);
-    await switchAlias(store, providerID, status.activeAlias, options.alias, () => (readline ??= interactiveInput()));
+    if (!status) throw new Error(`Provider '${providerID}' is not connected or has no alternative connections`);
+    await switchAlias(store, providerID, options.alias, options.credentialID, () => (readline ??= interactiveInput()));
   } finally {
     readline?.close();
   }
@@ -100,7 +105,7 @@ async function switchKey(options: CliOptions): Promise<void> {
 async function manageKeys(options: CliOptions): Promise<void> {
   const store = createKeyStore(options.dataDir ?? getOpencodeRuntimeDirs().dataDir);
   const providers = store.listProviderIDs();
-  if (providers.length === 0) throw new Error("No connected providers or saved aliases were found");
+  if (providers.length === 0) throw new Error("No OpenCode connections were found");
 
   const readline = interactiveInput();
   try {
@@ -109,14 +114,10 @@ async function manageKeys(options: CliOptions): Promise<void> {
     const status = store.getStatuses().find((item) => item.providerID === providerID);
     console.log(`\n${providerID}`);
     console.log(`  Active: ${status?.activeAlias ?? "none"}`);
-    console.log(`  Aliases: ${status?.aliases.join(", ") || "none"}`);
+    console.log(`  Connections: ${status?.aliases.join(", ") || "none"}`);
     if (status?.synced === false) console.log("  Warning: active credentials changed outside key rotator");
 
-    const action = await select(readline, "Action", ["Save current credential", "Switch alias", "Rename alias", "Delete alias"]);
-    if (action === "Save current credential") await saveAlias(store, providerID, readline);
-    else if (action === "Switch alias") await switchAlias(store, providerID, status?.activeAlias, undefined, () => readline);
-    else if (action === "Rename alias") await renameAlias(store, providerID, readline);
-    else await deleteAlias(store, providerID, status?.activeAlias, readline);
+    await switchAlias(store, providerID, undefined, undefined, () => readline);
   } finally {
     readline.close();
   }
@@ -128,7 +129,7 @@ function showStatus(options: CliOptions): void {
   console.log("\nKEY ROTATOR STATUS");
   console.log("──────────────────");
   if (statuses.length === 0) {
-    console.log(options.providerID ? `⚠ Provider '${options.providerID}' was not found.` : "○ No providers or saved aliases were found.");
+    console.log(options.providerID ? `⚠ Provider '${options.providerID}' was not found.` : "○ No OpenCode connections were found.");
     return;
   }
 
@@ -165,7 +166,7 @@ function showStatus(options: CliOptions): void {
 function statusHealth(status: KeyStatus): string {
   if (status.synced === false) return "⚠ Credentials changed outside key rotator";
   if (!status.connected) return "○ Not connected";
-  if (status.aliases.length === 0) return "○ No saved aliases";
+  if (status.aliases.length === 0) return "○ No connections";
   if (!status.activeAlias) return "○ No active alias";
   return "✓ Ready";
 }
@@ -175,56 +176,28 @@ function formatWords(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-async function saveAlias(store: KeyStore, providerID: string, readline: Interface): Promise<void> {
-  const alias = (await readline.question("Alias: ")).trim();
-  if (!alias) throw new Error("Alias cannot be empty");
-  if (store.listKeys(providerID).some((key) => key.alias === alias) && !(await confirm(readline, `Overwrite ${providerID}/${alias}?`)))
-    return;
-  const result = store.saveCurrentProviderKey(providerID, alias, true);
-  console.log(`${providerID}/${alias} saved${result.replaced ? " and updated" : ""} as active.`);
-}
-
 async function switchAlias(
   store: KeyStore,
   providerID: string,
-  activeAlias: string | undefined,
   requestedAlias: string | undefined,
+  requestedCredentialID: string | undefined,
   getReadline: () => Interface,
 ): Promise<void> {
-  const aliases = store
-    .listKeys(providerID)
-    .map((key) => key.alias)
-    .filter((alias) => alias !== activeAlias);
-  if (aliases.length === 0) throw new Error(`Provider '${providerID}' has no alternative aliases`);
-  const alias = requestedAlias ?? (await select(getReadline(), `Alias for ${providerID} (active: ${activeAlias ?? "none"})`, aliases));
-  if (!aliases.includes(alias)) {
-    if (alias === activeAlias) throw new Error(`Alias '${providerID}/${alias}' is already active`);
-    throw new Error(`Alias '${providerID}/${alias}' was not found`);
-  }
-  const result = store.switchProviderKey(providerID, alias, "cli-switch");
+  const active = store.readActiveState().providers[providerID];
+  const keys = store.listKeys(providerID).filter((key) => key.credentialID !== active?.credentialID);
+  if (keys.length === 0) throw new Error(`Provider '${providerID}' has no alternative connections`);
+  const credentialID =
+    requestedCredentialID ??
+    requestedAlias ??
+    (await select(
+      getReadline(),
+      `Connection for ${providerID} (active: ${active?.alias ?? "none"})`,
+      keys.map((key) => ({ label: key.displayAlias, value: key.credentialID })),
+    ));
+  const result = requestedAlias
+    ? store.switchProviderKey(providerID, credentialID, "cli-switch")
+    : store.switchProviderKeyByID(providerID, credentialID, "cli-switch");
   console.log(`${providerID}: ${result.previousAlias ?? "none"} -> ${result.activeAlias}`);
-}
-
-async function renameAlias(store: KeyStore, providerID: string, readline: Interface): Promise<void> {
-  const aliases = store.listKeys(providerID).map((key) => key.alias);
-  if (aliases.length === 0) throw new Error(`Provider '${providerID}' has no saved aliases`);
-  const alias = await select(readline, "Alias to rename", aliases);
-  const newAlias = (await readline.question("New alias: ")).trim();
-  if (!newAlias) throw new Error("Alias cannot be empty");
-  store.renameProviderKey(providerID, alias, newAlias);
-  console.log(`${providerID}/${alias} -> ${newAlias}`);
-}
-
-async function deleteAlias(store: KeyStore, providerID: string, activeAlias: string | undefined, readline: Interface): Promise<void> {
-  const aliases = store
-    .listKeys(providerID)
-    .map((key) => key.alias)
-    .filter((alias) => alias !== activeAlias);
-  if (aliases.length === 0) throw new Error(`Provider '${providerID}' has no aliases that can be deleted`);
-  const alias = await select(readline, "Alias to delete", aliases);
-  if (!(await confirm(readline, `Delete ${providerID}/${alias}?`))) return;
-  store.deleteProviderKey(providerID, alias);
-  console.log(`${providerID}/${alias} deleted.`);
 }
 
 function interactiveInput(): Interface {
@@ -232,17 +205,14 @@ function interactiveInput(): Interface {
   return createInterface({ input: process.stdin, output: process.stdout });
 }
 
-async function select(readline: Interface, label: string, values: string[]): Promise<string> {
+async function select(readline: Interface, label: string, values: Array<string | { label: string; value: string }>): Promise<string> {
   console.log(`${label}:`);
-  values.forEach((value, index) => console.log(`  ${index + 1}. ${value}`));
+  values.forEach((value, index) => console.log(`  ${index + 1}. ${typeof value === "string" ? value : value.label}`));
   const answer = await readline.question("Select a number: ");
   const index = Number(answer) - 1;
   if (!Number.isInteger(index) || index < 0 || index >= values.length) throw new Error("Invalid selection");
-  return values[index];
-}
-
-async function confirm(readline: Interface, message: string): Promise<boolean> {
-  return /^y(?:es)?$/i.test((await readline.question(`${message} [y/N] `)).trim());
+  const value = values[index]!;
+  return typeof value === "string" ? value : value.value;
 }
 
 function requireValue(args: string[], index: number, flag: string): string {
@@ -255,7 +225,7 @@ function printHelp(): void {
   console.log(`Usage:
   opencode-key-rotator init [--config-dir <dir>]
   opencode-key-rotator uninstall [--config-dir <dir>]
-  opencode-key-rotator switch [--provider <id>] [--alias <alias>] [--data-dir <dir>]
+  opencode-key-rotator switch [--provider <id>] [--alias <alias> | --credential-id <id>] [--data-dir <dir>]
   opencode-key-rotator manage [--provider <id>] [--data-dir <dir>]
   opencode-key-rotator status [--provider <id>] [--data-dir <dir>]
 

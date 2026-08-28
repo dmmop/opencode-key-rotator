@@ -86,22 +86,22 @@ Saved keys and rotation logs are preserved on removal.
 ```
 opencode-key-rotator init [--config-dir <dir>]
 opencode-key-rotator uninstall [--config-dir <dir>]
-opencode-key-rotator switch [--provider <id>] [--alias <alias>] [--data-dir <dir>]
+opencode-key-rotator switch [--provider <id>] [--alias <alias> | --credential-id <id>] [--data-dir <dir>]
 opencode-key-rotator manage [--provider <id>] [--data-dir <dir>]
 opencode-key-rotator status [--provider <id>] [--data-dir <dir>]
 ```
 
 ## Key management
 
-Use `opencode-key-rotator switch` for an interactive provider and alias selector. Pass `--provider` and `--alias` to use it non-interactively.
+Use `opencode-key-rotator switch` for an interactive provider and connection selector. Pass `--provider` and a unique `--alias` to use it non-interactively, or `--credential-id` to select an exact native connection. The interactive selector distinguishes duplicate labels.
 
-Use `opencode-key-rotator manage` for an interactive local workflow that saves the current credential, switches aliases, renames aliases, and deletes inactive aliases. It does not use the agent.
+Use `opencode-key-rotator manage` for an interactive local workflow that switches the active OpenCode connection. It does not use the agent. Add, rename, and remove connections exclusively through OpenCode's native connection flow.
 
 Use `opencode-key-rotator status` to list aliases, synchronization health, and the latest automatic rotation recorded in `rotation.log.jsonl`.
 
 The server only translates OpenCode events. Rotation policy, cooldowns, switching, and automatic rotation logs live in `rotation.ts`, while SQLite CRUD lives in `key-store.ts`; the CLI and TUI adapter call the same core operations.
 
-The `./tui` adapter registers `/key-save`, `/key-switch`, and `/key-status`. It contains only TUI registration and rendering, and calls the same core operations.
+The `./tui` adapter registers `/key-switch` and `/key-status`. Connections are added exclusively through OpenCode's native connection flow.
 
 ## Configuration
 
@@ -126,27 +126,28 @@ The config file supports JSONC (comments and trailing commas). Resolution order:
 1. The plugin handles `session.retry.scheduled` events and evaluates every retry whose status is 429 or whose message matches the configured patterns.
 2. `session.error` is a fallback and rotates on HTTP 429 or matching messages.
 3. The provider comes from the event payload or the session model.
-4. If at least two keys are saved for the provider, the plugin switches to the next alias in a round-robin cycle.
-5. If a rotated key fails on the next attempt, that alias enters a 2-minute cooldown and is skipped during subsequent rotations.
-6. Before switching, the current credentials are saved under the previous alias.
-7. Every decision is recorded in `~/.local/share/opencode/keys/rotation.log.jsonl`.
+4. If at least two native connections exist for the provider, the plugin activates the next connection in a round-robin cycle. It tracks each connection by its native credential ID, so duplicate labels remain distinct.
+5. If a rotated key fails on the next attempt, that connection enters a 2-minute cooldown and is skipped during subsequent rotations.
+6. Switching only changes OpenCode's native `active` connection marker; credential values and rows are preserved.
+7. Equivalent rotatable incidents with a session and operation ID are coalesced in memory for 10 seconds; restarting OpenCode clears this short-lived state.
+8. Every decision is recorded in `~/.local/share/opencode/keys/rotation.log.jsonl`.
 
 ## Data layout
 
 ```
 ~/.local/share/opencode/
-  opencode.db                 # OpenCode credentials plus plugin alias metadata
+  opencode.db                 # OpenCode native credentials/connections
   keys/
     rotation.log.jsonl             # Rotation decisions (JSON Lines)
 ```
 
 ## Troubleshooting
 
-| Symptom                 | Cause                                                   | Fix                                       |
-| ----------------------- | ------------------------------------------------------- | ----------------------------------------- |
-| `Provider unknown`      | The v2 event did not expose a provider ID               | Check the provider event data             |
-| `No fallback key`       | Only one key is saved for the provider                  | Save another alias                        |
-| `All keys cooling down` | All saved aliases are in cooldown after failed attempts | Wait 2 minutes or save additional aliases |
+| Symptom                 | Cause                                                       | Fix                                      |
+| ----------------------- | ----------------------------------------------------------- | ---------------------------------------- |
+| `Provider unknown`      | The v2 event did not expose a provider ID                   | Check the provider event data            |
+| `No fallback key`       | Only one connection exists for the provider                 | Add another OpenCode connection          |
+| `All keys cooling down` | All connection labels are in cooldown after failed attempts | Wait 2 minutes or add another connection |
 
 ## Development
 

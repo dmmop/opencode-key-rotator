@@ -11,7 +11,8 @@ export type RotationDecision =
   | "error"
   | "fingerprint_mismatch"
   | "all_keys_cooling_down"
-  | "diagnostic";
+  | "diagnostic"
+  | "duplicate_incident";
 
 export type RotationLogEntry = {
   timestamp: string;

@@ -36,28 +36,19 @@ function keyFixture() {
   const db = new DatabaseSync(dbFile);
   db.exec(`
     CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
-    CREATE TABLE opencode_key_rotator_migration (version INTEGER PRIMARY KEY, time_applied INTEGER NOT NULL);
-    CREATE TABLE opencode_key_rotator_alias (integration_id TEXT NOT NULL, alias TEXT NOT NULL, value TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, PRIMARY KEY (integration_id, alias));
-    CREATE TABLE opencode_key_rotator_active (integration_id TEXT PRIMARY KEY, credential_id TEXT NOT NULL, alias TEXT NOT NULL, time_updated INTEGER NOT NULL, FOREIGN KEY (integration_id, alias) REFERENCES opencode_key_rotator_alias(integration_id, alias) ON UPDATE CASCADE ON DELETE RESTRICT);
   `);
-  db.prepare("INSERT INTO opencode_key_rotator_migration VALUES (1, 1)").run();
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, 1, 1)").run(
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, 1, 1, 1)").run(
     "cred_primary",
-    "openai",
-    "OpenAI",
-    JSON.stringify({ type: "key", key: "primary-key" }),
-  );
-  db.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, 1, 1)").run(
     "openai",
     "primary",
     JSON.stringify({ type: "key", key: "primary-key" }),
   );
-  db.prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, 1, 1)").run(
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, 0, 1, 1)").run(
+    "cred_sepd",
     "openai",
     "sepd",
     JSON.stringify({ type: "key", key: "sepd-key" }),
   );
-  db.prepare("INSERT INTO opencode_key_rotator_active VALUES (?, ?, ?, 1)").run("openai", "cred_primary", "primary");
   db.close();
   return { dataDir, dbFile };
 }
@@ -113,6 +104,7 @@ test("--help shows usage", () => {
   assert.match(stdout, /Usage/);
   assert.match(stdout, /opencode-key-rotator init/);
   assert.match(stdout, /opencode-key-rotator uninstall/);
+  assert.match(stdout, /--credential-id/);
   assert.match(stdout, /opencode-key-rotator manage/);
   assert.match(stdout, /opencode-key-rotator status/);
 });
@@ -131,8 +123,62 @@ test("switch changes the active alias without a prompt when flags are provided",
   assert.equal(exitCode, 0);
   assert.match(stdout, /openai: primary -> sepd/);
   const check = new DatabaseSync(dbFile);
-  assert.equal(JSON.parse(check.prepare("SELECT value FROM credential WHERE integration_id = 'openai'").get().value).key, "sepd-key");
+  assert.equal(check.prepare("SELECT label FROM credential WHERE integration_id = 'openai' AND active = 1").get().label, "sepd");
   check.close();
+});
+
+test("switch --alias resolves a label even when it equals another credential ID", () => {
+  const { dataDir, dbFile } = keyFixture();
+  const db = new DatabaseSync(dbFile);
+  db.prepare("UPDATE credential SET label = ? WHERE id = ?").run("cred_sepd", "cred_primary");
+  db.close();
+
+  const { exitCode } = runBin(["switch", "--provider", "openai", "--alias", "cred_sepd", "--data-dir", dataDir]);
+
+  assert.equal(exitCode, 0);
+  const check = new DatabaseSync(dbFile);
+  assert.equal(check.prepare("SELECT id FROM credential WHERE active = 1").get().id, "cred_primary");
+  check.close();
+});
+
+test("switch --credential-id selects a duplicate label target", () => {
+  const { dataDir, dbFile } = keyFixture();
+  const db = new DatabaseSync(dbFile);
+  db.prepare("UPDATE credential SET label = ? WHERE integration_id = ?").run("shared", "openai");
+  db.close();
+
+  const { exitCode } = runBin(["switch", "--provider", "openai", "--credential-id", "cred_sepd", "--data-dir", dataDir]);
+
+  assert.equal(exitCode, 0);
+  const check = new DatabaseSync(dbFile);
+  assert.equal(check.prepare("SELECT id FROM credential WHERE active = 1").get().id, "cred_sepd");
+  check.close();
+});
+
+test("switch rejects --alias and --credential-id together", () => {
+  const { dataDir } = keyFixture();
+  const { stderr, exitCode } = runBin([
+    "switch",
+    "--provider",
+    "openai",
+    "--alias",
+    "sepd",
+    "--credential-id",
+    "cred_sepd",
+    "--data-dir",
+    dataDir,
+  ]);
+
+  assert.notEqual(exitCode, 0);
+  assert.match(stderr, /--alias and --credential-id cannot be used together/);
+});
+
+test("switch rejects an unknown credential ID", () => {
+  const { dataDir } = keyFixture();
+  const { stderr, exitCode } = runBin(["switch", "--provider", "openai", "--credential-id", "missing", "--data-dir", dataDir]);
+
+  assert.notEqual(exitCode, 0);
+  assert.match(stderr, /Connection 'openai\/missing' was not found/);
 });
 
 test("status shows aliases and the latest automatic rotation", () => {

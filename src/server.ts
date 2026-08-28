@@ -8,6 +8,7 @@ import type { KeyRotatorConfig } from "./config.js";
 type ErrorInfo = {
   sessionID?: string;
   attempt?: number;
+  operationalID?: string;
   eventType?: string;
   name?: string;
   providerID?: string;
@@ -36,15 +37,21 @@ type RuntimeContext = {
   session: Plugin.Context["session"];
 };
 
-export async function handleEvent(ctx: RuntimeContext, config: KeyRotatorConfig, event: unknown): Promise<void> {
+export type IncidentDeduper = { claim(info: ErrorInfo): boolean };
+
+const dedupers = new WeakMap<RuntimeContext, IncidentDeduper>();
+const INCIDENT_TTL_MS = 10_000;
+const MAX_INCIDENTS = 256;
+
+export async function handleEvent(ctx: RuntimeContext, config: KeyRotatorConfig, event: unknown, deduper = deduperFor(ctx)): Promise<void> {
   if (!config.rotation.enabled) return;
   const genericEvent = event as { type: string; data?: Record<string, unknown> };
   if (genericEvent.type === "session.error") {
-    await handleSessionError(ctx, config, genericEvent.data);
+    await handleSessionError(ctx, config, genericEvent.data, deduper);
     return;
   }
   if (isRetryEvent(genericEvent.type)) {
-    await handleRetryEvent(ctx, config, genericEvent.type, genericEvent.data);
+    await handleRetryEvent(ctx, config, genericEvent.type, genericEvent.data, deduper);
   }
 }
 
@@ -57,11 +64,13 @@ async function handleRetryEvent(
   config: KeyRotatorConfig,
   eventType: string,
   properties: Record<string, unknown> | undefined,
+  deduper: IncidentDeduper,
 ): Promise<void> {
   const isScheduledRetry = eventType === "session.retry.scheduled";
   const info = normalizeError(properties?.error);
   info.sessionID = typeof properties?.sessionID === "string" ? properties.sessionID : undefined;
   info.attempt = isScheduledRetry && typeof properties?.attempt === "number" ? properties.attempt : undefined;
+  info.operationalID = extractOperationalID(properties);
   if (typeof properties?.providerID === "string") {
     info.providerID = properties.providerID;
     info.providerSource = "error";
@@ -74,6 +83,7 @@ async function handleRetryEvent(
     info,
     isScheduledRetry ? "retry_error_did_not_match_rotation_patterns" : "failure_error_did_not_match_rotation_patterns",
     isScheduledRetry ? "rotatable_retry_without_provider_id" : "rotatable_failure_without_provider_id",
+    deduper,
   );
 }
 
@@ -83,6 +93,7 @@ async function retryHandler(
   info: ErrorInfo,
   diagReason: string,
   unknownReason: string,
+  deduper: IncidentDeduper,
 ): Promise<void> {
   if (!info.sessionID) return;
   if (!isRotatableError(info, config)) {
@@ -90,23 +101,29 @@ async function retryHandler(
     return;
   }
 
-  await rotateKeyForEvent(ctx, {
-    info,
-    timestamp: new Date().toISOString(),
-    decision: "rotated_on_retry",
-    unknownProviderReason: unknownReason,
-  });
+  await rotateKeyForEvent(
+    ctx,
+    {
+      info,
+      timestamp: new Date().toISOString(),
+      decision: "rotated_on_retry",
+      unknownProviderReason: unknownReason,
+    },
+    deduper,
+  );
 }
 
 async function handleSessionError(
   ctx: RuntimeContext,
   config: KeyRotatorConfig,
   properties: Record<string, unknown> | undefined,
+  deduper: IncidentDeduper,
 ): Promise<void> {
   const error = properties?.error;
   const sessionID = typeof properties?.sessionID === "string" ? properties.sessionID : undefined;
   const info = normalizeError(error);
   info.sessionID = sessionID;
+  info.operationalID = extractOperationalID(properties);
   info.eventType = "session.error";
   const timestamp = new Date().toISOString();
 
@@ -126,16 +143,20 @@ async function handleSessionError(
     return;
   }
 
-  await rotateKeyForEvent(ctx, {
-    store,
-    info,
-    timestamp,
-    decision: "rotated",
-    unknownProviderReason: "rotatable_error_without_provider_id",
-  });
+  await rotateKeyForEvent(
+    ctx,
+    {
+      store,
+      info,
+      timestamp,
+      decision: "rotated",
+      unknownProviderReason: "rotatable_error_without_provider_id",
+    },
+    deduper,
+  );
 }
 
-async function rotateKeyForEvent(ctx: RuntimeContext, request: RotationRequest): Promise<void> {
+async function rotateKeyForEvent(ctx: RuntimeContext, request: RotationRequest, deduper: IncidentDeduper): Promise<void> {
   const store = request.store ?? (await createStore());
 
   if (!request.info.providerID) {
@@ -151,6 +172,15 @@ async function rotateKeyForEvent(ctx: RuntimeContext, request: RotationRequest):
       ...baseLogEntry(request.info, request.timestamp),
       decision: "provider_unknown",
       reason: request.unknownProviderReason,
+    });
+    return;
+  }
+
+  if (!deduper.claim(request.info)) {
+    writeRotationLog(store, {
+      ...baseLogEntry(request.info, request.timestamp),
+      decision: "duplicate_incident",
+      reason: "duplicate_rotatable_incident",
     });
     return;
   }
@@ -196,6 +226,42 @@ function normalizeError(error: unknown): ErrorInfo {
     message: extractErrorMessage(record, data),
     headers:
       data?.responseHeaders && typeof data.responseHeaders === "object" ? (data.responseHeaders as Record<string, string>) : undefined,
+  };
+}
+
+function extractOperationalID(properties: Record<string, unknown> | undefined): string | undefined {
+  const error = isRecord(properties?.error) ? properties.error : undefined;
+  const errorData = isRecord(error?.data) ? error.data : undefined;
+  for (const key of ["retryID", "stepID", "messageID", "assistantMessageID"]) {
+    for (const record of [properties, error, errorData]) {
+      if (typeof record?.[key] === "string" && record[key]) return record[key];
+    }
+  }
+  return undefined;
+}
+
+function deduperFor(ctx: RuntimeContext): IncidentDeduper {
+  let deduper = dedupers.get(ctx);
+  if (!deduper) {
+    deduper = createIncidentDeduper();
+    dedupers.set(ctx, deduper);
+  }
+  return deduper;
+}
+
+export function createIncidentDeduper(now: () => number = Date.now): IncidentDeduper {
+  const incidents = new Map<string, number>();
+  return {
+    claim(info) {
+      if (!info.sessionID || !info.providerID || !info.operationalID) return true;
+      const timestamp = now();
+      for (const [key, expiresAt] of incidents) if (expiresAt <= timestamp) incidents.delete(key);
+      const key = JSON.stringify([info.sessionID, info.providerID, info.operationalID]);
+      if (incidents.has(key)) return false;
+      while (incidents.size >= MAX_INCIDENTS) incidents.delete(incidents.keys().next().value!);
+      incidents.set(key, timestamp + INCIDENT_TTL_MS);
+      return true;
+    },
   };
 }
 

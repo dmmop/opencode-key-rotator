@@ -6,7 +6,7 @@ import { DatabaseSync } from "../dist/sqlite.js";
 import test from "node:test";
 import { loadConfig } from "../dist/config.js";
 import { createKeyStore } from "../dist/key-store.js";
-import { handleEvent } from "../dist/server.js";
+import { createIncidentDeduper, handleEvent } from "../dist/server.js";
 
 function fixture(aliasValues = { primary: "primary", secondary: "secondary" }) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-key-rotator-"));
@@ -18,27 +18,27 @@ function fixture(aliasValues = { primary: "primary", secondary: "secondary" }) {
   db.exec(
     "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NULL, label TEXT NOT NULL, value TEXT NOT NULL, connector_id TEXT NULL, method_id TEXT NULL, active INTEGER NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
   );
-  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)").run(
+  db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)").run(
     "credential-primary",
     "openai",
     "primary",
     JSON.stringify({ type: "key", key: aliasValues.primary }),
     1,
     1,
+    1,
   );
-  db.close();
-
-  const store = createKeyStore(dataDir);
-  store.saveCurrentProviderKey("openai", "primary", true);
-
-  const aliases = new DatabaseSync(dbFile);
   for (const [alias, key] of Object.entries(aliasValues)) {
     if (alias === "primary") continue;
-    aliases
-      .prepare("INSERT INTO opencode_key_rotator_alias VALUES (?, ?, ?, ?, ?)")
-      .run("openai", alias, JSON.stringify({ type: "key", key }), 2, 2);
+    db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?)").run(
+      `credential-${alias}`,
+      "openai",
+      alias,
+      JSON.stringify({ type: "key", key }),
+      2,
+      2,
+    );
   }
-  aliases.close();
+  db.close();
 
   return { base, dataDir };
 }
@@ -56,7 +56,7 @@ function withDataHome(base, callback) {
 
 function currentKey(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
-  const row = db.prepare("SELECT value FROM credential WHERE integration_id = ?").get("openai");
+  const row = db.prepare("SELECT value FROM credential WHERE integration_id = ? AND active = 1").get("openai");
   db.close();
   return JSON.parse(row.value).key;
 }
@@ -86,7 +86,7 @@ function retryEvent(message = "Provider request failed with HTTP 429: usage_limi
   };
 }
 
-test("session.retry.scheduled rotates to the next saved alias", async () => {
+test("session.retry.scheduled rotates to the next native connection", async () => {
   const { base, dataDir } = fixture();
   await withDataHome(base, async () => {
     await handleEvent(sessionCtx(), loadConfig(), retryEvent());
@@ -98,6 +98,88 @@ test("session.retry.scheduled rotates to the next saved alias", async () => {
     assert.equal(entries.at(-1).decision, "rotated_on_retry");
     assert.equal(entries.at(-1).activeAlias, "primary");
     assert.equal(entries.at(-1).nextAlias, "secondary");
+  });
+});
+
+test("repeated rotatable incidents rotate once and do not log operational IDs", async () => {
+  const { base, dataDir } = fixture();
+  const ctx = sessionCtx();
+  await withDataHome(base, async () => {
+    const event = retryEvent();
+    await handleEvent(ctx, loadConfig(), event);
+    await handleEvent(ctx, loadConfig(), event);
+
+    assert.equal(currentKey(dataDir), "secondary");
+    const entries = logEntries(dataDir);
+    assert.equal(entries.at(-1).decision, "duplicate_incident");
+    assert.equal(entries.at(-1).reason, "duplicate_rotatable_incident");
+    assert.doesNotMatch(JSON.stringify(entries.at(-1)), /message-1/);
+  });
+});
+
+test("rotatable incidents with the same operational ID coalesce across phases, attempts, and error classes", async () => {
+  const { base, dataDir } = fixture();
+  const ctx = sessionCtx();
+  await withDataHome(base, async () => {
+    const retry = retryEvent();
+    retry.data.error.statusCode = 429;
+    await handleEvent(ctx, loadConfig(), retry);
+    await handleEvent(ctx, loadConfig(), {
+      type: "session.error",
+      data: {
+        sessionID: "session-1",
+        assistantMessageID: "message-1",
+        error: { type: "provider.quota", statusCode: 503, message: "quota exhausted" },
+      },
+    });
+
+    assert.equal(currentKey(dataDir), "secondary");
+    assert.equal(logEntries(dataDir).at(-1).decision, "duplicate_incident");
+  });
+});
+
+test("different operational IDs rotate independently", async () => {
+  const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
+  const ctx = sessionCtx();
+  await withDataHome(base, async () => {
+    await handleEvent(ctx, loadConfig(), retryEvent());
+    const next = retryEvent();
+    next.data.assistantMessageID = "message-2";
+    next.data.attempt = 5;
+    await handleEvent(ctx, loadConfig(), next);
+
+    assert.equal(currentKey(dataDir), "tertiary");
+    assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 2);
+  });
+});
+
+test("expired incident claims rotate again", async () => {
+  const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
+  const ctx = sessionCtx();
+  let now = 0;
+  const deduper = createIncidentDeduper(() => now);
+  await withDataHome(base, async () => {
+    const event = retryEvent();
+    await handleEvent(ctx, loadConfig(), event, deduper);
+    now += 10_001;
+    await handleEvent(ctx, loadConfig(), event, deduper);
+
+    assert.equal(currentKey(dataDir), "tertiary");
+    assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 2);
+  });
+});
+
+test("rotatable incidents without operational IDs do not deduplicate", async () => {
+  const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
+  const ctx = sessionCtx();
+  await withDataHome(base, async () => {
+    const event = retryEvent();
+    delete event.data.assistantMessageID;
+    await handleEvent(ctx, loadConfig(), event);
+    await handleEvent(ctx, loadConfig(), event);
+
+    assert.equal(currentKey(dataDir), "tertiary");
+    assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 2);
   });
 });
 
@@ -158,6 +240,27 @@ test("non-rate-limit failures are diagnostic only", async () => {
     const entry = logEntries(dataDir).at(-1);
     assert.equal(entry.decision, "diagnostic");
     assert.equal(entry.reason, "failure_error_did_not_match_rotation_patterns");
+  });
+});
+
+test("non-rotatable incidents are never deduplicated", async () => {
+  const { base, dataDir } = fixture();
+  const ctx = sessionCtx();
+  const event = {
+    type: "session.execution.failed",
+    data: {
+      sessionID: "session-1",
+      assistantMessageID: "message-1",
+      providerID: "openai",
+      error: { type: "provider.invalid-request", message: "Provider request failed with HTTP 404: model not found" },
+    },
+  };
+  await withDataHome(base, async () => {
+    await handleEvent(ctx, loadConfig(), event);
+    await handleEvent(ctx, loadConfig(), event);
+
+    assert.equal(currentKey(dataDir), "primary");
+    assert.equal(logEntries(dataDir).filter((entry) => entry.reason === "failure_error_did_not_match_rotation_patterns").length, 2);
   });
 });
 

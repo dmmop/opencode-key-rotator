@@ -24,26 +24,33 @@ export function rotateProvider(
   entry: RotationEntry,
   decision: Extract<RotationLogEntry["decision"], "rotated" | "rotated_on_retry">,
 ): void {
-  const aliases = store.listKeys(providerID).map((key) => key.alias);
-  if (aliases.length < 2) {
+  const keys = store.listKeys(providerID);
+  if (keys.length < 2) {
     log(store, entry, "no_alternative", "provider_has_less_than_two_saved_keys");
     return;
   }
 
-  const activeAlias = store.readActiveAliases()[providerID];
-  const cooldownKey = `${store.paths.dataDir}\0${providerID}`;
-  if (activeAlias) {
-    const cooldownMs = computeCooldownMs(entry.rateLimitHeaders);
-    const expiresAt = markCoolingDown(cooldownKey, activeAlias, cooldownMs);
-    log(store, entry, "diagnostic", "alias_entered_cooldown", {
-      coolingDownAlias: activeAlias,
-      cooldownEnteredAt: new Date().toISOString(),
-      cooldownExpiresAt: new Date(expiresAt).toISOString(),
-      cooldownMs,
-    });
+  const active = store.readActiveState().providers[providerID];
+  if (!active) {
+    log(store, entry, "diagnostic", "no_active_credential");
+    return;
   }
+  const activeAlias = active.alias;
+  const cooldownKey = `${store.paths.dataDir}\0${providerID}`;
+  const cooldownMs = computeCooldownMs(entry.rateLimitHeaders);
+  const expiresAt = markCoolingDown(cooldownKey, active.credentialID, cooldownMs);
+  log(store, entry, "diagnostic", "alias_entered_cooldown", {
+    coolingDownAlias: activeAlias,
+    cooldownEnteredAt: new Date().toISOString(),
+    cooldownExpiresAt: new Date(expiresAt).toISOString(),
+    cooldownMs,
+  });
 
-  const available = aliasesOutsideCooldown(cooldownKey, aliases, activeAlias);
+  const available = aliasesOutsideCooldown(
+    cooldownKey,
+    keys.map((key) => key.credentialID),
+    active.credentialID,
+  );
   if (available.length === 0) {
     const state = [...(cooldownsByProvider.get(cooldownKey) ?? [])]
       .map(([alias, expiresAt]) => `${alias}: expires ${new Date(expiresAt).toISOString()}`)
