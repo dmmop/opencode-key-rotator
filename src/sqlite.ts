@@ -41,7 +41,8 @@ export class StatementSync {
   }
 
   get(...params: SqliteValue[]): unknown | undefined {
-    return this.statement.get(...params) ?? undefined;
+    // Node 22.5 may return a null-filled row from get() when no row matches.
+    return this.statement.all(...params)[0] ?? undefined;
   }
 
   run(...params: SqliteValue[]): RunResult {
