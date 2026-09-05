@@ -5,6 +5,10 @@ import * as path from "node:path";
 import test from "node:test";
 import plugin, { consumeEventStream } from "../dist/index.js";
 
+test("local directory exposes the server entrypoint independently of the TUI", () => {
+  assert.equal(fs.readFileSync(new URL("../index.ts", import.meta.url), "utf8"), 'export { default } from "./src/index.js";\n');
+});
+
 test("default entrypoint exports an OpenCode v2 plugin", () => {
   assert.equal(plugin.id, "opencode-key-rotator");
   assert.equal(typeof plugin.setup, "function");
