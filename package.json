@@ -51,7 +51,7 @@
     "promote:latest": "npm dist-tag add @dmmop/opencode-key-rotator@$npm_package_version latest"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "0.0.0-beta-17595",
+    "@opencode-ai/plugin": "0.0.0-beta-19151",
     "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {

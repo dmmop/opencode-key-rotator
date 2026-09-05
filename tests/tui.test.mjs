@@ -6,6 +6,10 @@ import test from "node:test";
 import { DatabaseSync } from "../dist/sqlite.js";
 import plugin from "@dmmop/opencode-key-rotator/tui";
 
+test("root TUI entrypoint delegates to the source plugin", () => {
+  assert.equal(fs.readFileSync(new URL("../tui.ts", import.meta.url), "utf8"), 'export { default } from "./src/tui.js";\n');
+});
+
 test("V2 TUI plugin registers local key commands for the slot lifecycle", async () => {
   assert.equal(plugin.id, "opencode-key-rotator");
 
