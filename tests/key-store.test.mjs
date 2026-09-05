@@ -101,22 +101,30 @@ test("manual switching does not change labels, values, or connection rows", () =
   );
 });
 
-test("a sole native connection with active null is not treated as active", () => {
+test("a sole native connection with active null is effectively active without changing its row", () => {
   const dataDir = fixture(false);
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET active = NULL WHERE id = ?").run("cred_one");
   db.close();
   const store = createKeyStore(dataDir);
-  assert.equal(store.readActiveAliases().openai, undefined);
-  assert.equal(store.getStatuses()[0].activeAlias, undefined);
+  assert.equal(store.readActiveAliases().openai, "primary");
+  assert.equal(store.getStatuses()[0].activeAlias, "primary");
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  assert.equal(check.prepare("SELECT active FROM credential WHERE id = ?").get("cred_one").active, null);
+  check.close();
 });
 
-test("a sole native connection with active zero is not treated as active", () => {
+test("a sole native connection with active zero is effectively active without changing its row", () => {
   const dataDir = fixture(false);
   const db = new DatabaseSync(path.join(dataDir, "opencode.db"));
   db.prepare("UPDATE credential SET active = 0 WHERE id = ?").run("cred_one");
   db.close();
-  assert.equal(createKeyStore(dataDir).readActiveAliases().openai, undefined);
+  const store = createKeyStore(dataDir);
+  assert.equal(store.readActiveAliases().openai, "primary");
+  assert.equal(store.getStatuses()[0].activeAlias, "primary");
+  const check = new DatabaseSync(path.join(dataDir, "opencode.db"));
+  assert.equal(check.prepare("SELECT active FROM credential WHERE id = ?").get("cred_one").active, 0);
+  check.close();
 });
 
 test("label and credential ID targets remain distinct", () => {

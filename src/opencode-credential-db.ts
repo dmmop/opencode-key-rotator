@@ -104,9 +104,13 @@ export function validateCredentialSchema(db: DatabaseSync): void {
 }
 
 export function getCredential(db: DatabaseSync, integrationID: string): CredentialRow | undefined {
-  return db
+  const active = db
     .prepare("SELECT * FROM credential WHERE integration_id = ? AND active = 1 ORDER BY time_updated DESC, id DESC LIMIT 1")
     .get(integrationID) as CredentialRow | undefined;
+  if (active) return active;
+
+  const candidates = db.prepare("SELECT * FROM credential WHERE integration_id = ? LIMIT 2").all(integrationID) as CredentialRow[];
+  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 export function parseCredentialValue(raw: string): CredentialValue {
