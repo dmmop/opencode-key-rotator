@@ -109,13 +109,15 @@ export function createKeyStore(dataDir: string) {
   function switchProviderKeyToNext(
     providerID: string,
     availableCredentialIDs: string[],
+    expectedCredentialID: string,
     _reason = "auto-rotate",
-  ): SwitchResult | undefined {
+  ): SwitchResult | { skipped: "active_changed" } | undefined {
     validateProviderID(providerID);
+    validateAlias(expectedCredentialID);
     for (const credentialID of availableCredentialIDs) validateAlias(credentialID);
     return write((database) => {
       const previous = activeFor(database, providerID, getCredential(database, providerID));
-      if (!previous) return undefined;
+      if (previous?.credentialID !== expectedCredentialID) return { skipped: "active_changed" };
       const aliases = aliasesFromRows(
         database.prepare("SELECT * FROM credential WHERE integration_id = ? ORDER BY label, id").all(providerID) as CredentialRow[],
       );

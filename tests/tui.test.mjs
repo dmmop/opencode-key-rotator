@@ -4,7 +4,84 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "../dist/sqlite.js";
-import plugin from "@dmmop/opencode-key-rotator/tui";
+import plugin, { TUI_NOTICE_CAPACITY } from "@dmmop/opencode-key-rotator/tui";
+import { rpcFixture } from "./rpc-fixture.mjs";
+import { RotationRpc } from "../dist/rpc.js";
+
+test("each connected TUI toasts once per automatic RPC event and unsubscribes on unload", async () => {
+  const bus = rpcFixture();
+  const registration = await bus.rpc.register(RotationRpc, {});
+  const toasts = [[], []];
+  const cleanups = toasts.map((messages) =>
+    plugin.setup({
+      client: bus.client,
+      ui: { slot: () => () => {}, toast: { show: (message) => messages.push(message) } },
+    }),
+  );
+  const notice = {
+    eventID: "rotation-1",
+    timestamp: new Date().toISOString(),
+    providerID: "openai",
+    previousAlias: "primary",
+    activeAlias: "backup",
+  };
+  await registration.events.emit("rotated", notice);
+  await registration.events.emit("rotated", notice);
+  for (const messages of toasts) {
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].variant, "success");
+    assert.equal(messages[0].message, "openai: primary -> backup");
+  }
+  cleanups[0]();
+  await registration.events.emit("rotated", { ...notice, eventID: "rotation-2", previousAlias: "backup", activeAlias: "third" });
+  assert.equal(toasts[0].length, 1);
+  assert.equal(toasts[1].length, 2);
+  cleanups[1]();
+  assert.equal(bus.listeners.size, 0);
+  await registration.dispose();
+});
+
+test("TUI notification dedupe bounds retained IDs and refreshes recent duplicates", async () => {
+  const bus = rpcFixture();
+  const registration = await bus.rpc.register(RotationRpc, {});
+  const toasts = [];
+  const cleanup = plugin.setup({ client: bus.client, ui: { slot: () => () => {}, toast: { show: (value) => toasts.push(value) } } });
+  const emit = (id) =>
+    registration.events.emit("rotated", {
+      eventID: `rotation-${id}`,
+      timestamp: new Date().toISOString(),
+      providerID: "openai",
+      previousAlias: "primary",
+      activeAlias: "backup",
+    });
+  try {
+    for (let id = 0; id < TUI_NOTICE_CAPACITY; id += 1) await emit(id);
+    assert.equal(toasts.length, TUI_NOTICE_CAPACITY);
+    await emit(0); // Refresh the oldest ID without showing another toast.
+    await emit(TUI_NOTICE_CAPACITY); // Evict ID 1, not the refreshed ID 0.
+    await emit(0);
+    assert.equal(toasts.length, TUI_NOTICE_CAPACITY + 1);
+    await emit(1); // The evicted ID must no longer occupy the bounded cache.
+    assert.equal(toasts.length, TUI_NOTICE_CAPACITY + 2);
+    await emit(TUI_NOTICE_CAPACITY);
+    await emit(1);
+    assert.equal(toasts.length, TUI_NOTICE_CAPACITY + 2);
+  } finally {
+    cleanup();
+    await registration.dispose();
+  }
+});
+
+test("TUI ignores malformed rotation data", async () => {
+  const bus = rpcFixture();
+  const toasts = [];
+  const cleanup = plugin.setup({ client: bus.client, ui: { slot: () => () => {}, toast: { show: (value) => toasts.push(value) } } });
+  for (const data of [undefined, null, {}, { eventID: "incomplete" }]) {
+    for (const listener of bus.listeners) listener({ data });
+  }
+  assert.deepEqual(toasts, []);
+  cleanup();
+});
 
 test("root TUI entrypoint delegates to the source plugin", () => {
   assert.equal(fs.readFileSync(new URL("../tui.ts", import.meta.url), "utf8"), 'export { default } from "./src/tui.js";\n');
@@ -16,7 +93,9 @@ test("V2 TUI plugin registers local key commands for the slot lifecycle", async 
   let createLayer;
   let slotClaim;
   let activeSlots = 0;
+  const bus = rpcFixture();
   const context = {
+    client: bus.client,
     keymap: {
       layer(value) {
         createLayer = value;
@@ -55,6 +134,7 @@ test("V2 TUI plugin registers local key commands for the slot lifecycle", async 
   assert.equal(typeof cleanup, "function");
 
   cleanup();
+  assert.equal(bus.listeners.size, 0);
   assert.equal(activeSlots, 0);
 
   const reloadCleanup = await plugin.setup(context);
@@ -105,9 +185,11 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
     "cred_backup",
   ];
   const alerts = [];
+  const toasts = [];
   const dialogOptions = [];
   let createLayer;
   const context = {
+    client: rpcFixture().client,
     keymap: {
       layer(value) {
         createLayer = value;
@@ -129,7 +211,7 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
           dialogOptions.push(value);
         },
       },
-      toast: { show() {} },
+      toast: { show: (message) => toasts.push(message) },
     },
   };
 
@@ -137,6 +219,8 @@ test("TUI commands perform SQLite operations in the host runtime", async () => {
     await plugin.setup(context);
     const commands = createLayer().commands;
     await commands[0].run();
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].title, "Key switched");
 
     const check = new DatabaseSync(dbFile);
     assert.equal(check.prepare("SELECT label FROM credential WHERE active = 1").get().label, "backup");

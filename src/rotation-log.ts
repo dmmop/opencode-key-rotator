@@ -12,6 +12,7 @@ export type RotationDecision =
   | "fingerprint_mismatch"
   | "all_keys_cooling_down"
   | "diagnostic"
+  | "active_changed"
   | "duplicate_incident";
 
 export type RotationLogEntry = {

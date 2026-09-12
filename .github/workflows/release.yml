@@ -1,63 +1,119 @@
-name: Release
+name: CI and Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Version bump type
-        required: true
-        default: patch
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  release:
+  node:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ["22.5", "22"]
+    env:
+      NODE_OPTIONS: --experimental-sqlite
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - name: Validate commit messages and squash title
+        if: matrix.node-version == '22'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "$BASE_SHA" =~ ^0+$ ]]; then
+            npx --no -- commitlint --last --strict
+          else
+            npx --no -- commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --strict
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            printf '%s\n' "$PR_TITLE" | npx --no -- commitlint --strict
+          fi
+      # npm test builds with tsc, so separate build/typecheck jobs are redundant.
+      - run: npm test
+      - if: matrix.node-version == '22'
+        run: npm run format:check
+      - name: Smoke-test the package on the minimum Node version
+        if: matrix.node-version == '22.5'
+        run: |
+          tarball=$(npm pack --pack-destination "$RUNNER_TEMP" --json | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8"))[0].filename')
+          consumer=$(mktemp -d)
+          cd "$consumer"
+          npm init -y
+          npm install "$RUNNER_TEMP/$tarball"
+          env -u NODE_OPTIONS ./node_modules/.bin/opencode-key-rotator --help
+      - uses: actions/upload-artifact@v4
+        if: matrix.node-version == '22'
+        with:
+          name: tested-dist
+          path: dist/
+          if-no-files-found: error
+
+  bun:
+    needs: node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-dist
+          path: dist/
+      - name: Run every test on Bun using the tested build
+        run: |
+          for test_file in tests/*.test.mjs; do
+            bun test "$test_file"
+          done
+
+  release:
+    needs: [node, bun]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
-      - name: Configure git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      - name: Bump version
-        run: npm version ${{ github.event.inputs.version }}
-      - name: Push tag and commit
-        run: git push --follow-tags
-      - name: Create GitHub release
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-dist
+          path: dist/
+      - name: Release from Conventional Commits
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
         run: |
-          version=$(node -p "require('./package.json').version")
-          prev_tag=$(git tag --sort=-version:refname | grep '^v' | sed -n '2p')
-          if [ -n "$prev_tag" ]; then
-            echo "## What's Changed" > .release-notes.md
-            git log --oneline --no-decorate "${prev_tag}..HEAD" -- . >> .release-notes.md
-            gh release create "v${version}" --title "v${version}" -F .release-notes.md
-            rm .release-notes.md
-          else
-            gh release create "v${version}" --title "v${version}" --generate-notes
-          fi
-      - name: Upgrade npm & publish
-        run: |
-          npm install -g npm@latest
           unset NODE_AUTH_TOKEN
-          npm publish --provenance --access public
+          npm exec --yes --package=semantic-release@25.0.9 --package=conventional-changelog-conventionalcommits@10.4.0 -- semantic-release

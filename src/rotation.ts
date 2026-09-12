@@ -1,9 +1,12 @@
 import { KeyStoreError } from "./errors.js";
-import type { KeyStore } from "./key-store.js";
+import type { ActiveProvider, KeyStore, SwitchResult } from "./key-store.js";
+import { resolveCredentialDbPath } from "./opencode-credential-db.js";
 import { writeRotationLog, type RotationLogEntry } from "./rotation-log.js";
 
 const DEFAULT_COOLDOWN_MS = 2 * 60 * 1_000;
-const cooldownsByProvider = new Map<string, Map<string, number>>();
+const COOLDOWNS = Symbol.for("opencode-key-rotator.cooldowns.v1");
+const processState = globalThis as typeof globalThis & { [COOLDOWNS]?: Map<string, Map<string, number>> };
+const cooldownsByProvider = (processState[COOLDOWNS] ??= new Map<string, Map<string, number>>());
 
 type RotationEntry = Omit<
   RotationLogEntry,
@@ -23,20 +26,20 @@ export function rotateProvider(
   providerID: string,
   entry: RotationEntry,
   decision: Extract<RotationLogEntry["decision"], "rotated" | "rotated_on_retry">,
-): void {
+  active: ActiveProvider | undefined,
+): SwitchResult | undefined {
   const keys = store.listKeys(providerID);
   if (keys.length < 2) {
     log(store, entry, "no_alternative", "provider_has_less_than_two_saved_keys");
     return;
   }
 
-  const active = store.readActiveState().providers[providerID];
   if (!active) {
     log(store, entry, "diagnostic", "no_active_credential");
     return;
   }
   const activeAlias = active.alias;
-  const cooldownKey = `${store.paths.dataDir}\0${providerID}`;
+  const cooldownKey = `${resolveCredentialDbPath(store.paths.dataDir)}\0${providerID}`;
   const cooldownMs = computeCooldownMs(entry.rateLimitHeaders);
   const expiresAt = markCoolingDown(cooldownKey, active.credentialID, cooldownMs);
   log(store, entry, "diagnostic", "alias_entered_cooldown", {
@@ -63,15 +66,20 @@ export function rotateProvider(
   }
 
   try {
-    const result = store.switchProviderKeyToNext(providerID, available, "auto-rotate");
+    const result = store.switchProviderKeyToNext(providerID, available, active.credentialID, "auto-rotate");
     if (!result) {
       log(store, entry, "all_keys_cooling_down", "no_available_alias_after_concurrent_change", { activeAlias });
+      return;
+    }
+    if ("skipped" in result) {
+      log(store, entry, "active_changed", "active_credential_changed_before_rotation", { activeAlias });
       return;
     }
     log(store, entry, decision, "matched_rotation_patterns", {
       activeAlias: result.previousAlias,
       nextAlias: result.activeAlias,
     });
+    return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const fingerprintMismatch = message.includes("no longer match alias");

@@ -3,7 +3,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { Rpc } from "@opencode/plugin/rpc";
 import plugin, { consumeEventStream } from "../dist/index.js";
+import { RotationRpc } from "../dist/rpc.js";
+import { rpcFixture } from "./rpc-fixture.mjs";
 
 test("local directory exposes the server entrypoint independently of the TUI", () => {
   assert.equal(fs.readFileSync(new URL("../index.ts", import.meta.url), "utf8"), 'export { default } from "./src/index.js";\n');
@@ -13,6 +16,10 @@ test("default entrypoint exports an OpenCode v2 plugin", () => {
   assert.equal(plugin.id, "opencode-key-rotator");
   assert.equal(typeof plugin.setup, "function");
   assert.deepEqual(Object.keys(plugin).sort(), ["id", "setup"]);
+});
+
+test("the portable rotation contract is identical to the SDK-defined server contract", () => {
+  assert.equal(Rpc.define(RotationRpc), RotationRpc);
 });
 
 test("event processing continues after a sanitized handler failure", async () => {
@@ -52,7 +59,9 @@ test("cleanup aborts and awaits the event subscription before reload", async () 
   process.env.XDG_CONFIG_HOME = configHome;
   let activeSubscriptions = 0;
   const signals = [];
+  const bus = rpcFixture();
   const context = {
+    rpc: bus.rpc,
     event: {
       subscribe: ({ signal }) => {
         signals.push(signal);
@@ -73,6 +82,7 @@ test("cleanup aborts and awaits the event subscription before reload", async () 
     const cleanup = await plugin.setup(context);
     assert.equal(activeSubscriptions, 1);
     await cleanup();
+    assert.equal(bus.registrations(), 0);
     assert.equal(signals[0].aborted, true);
     assert.equal(activeSubscriptions, 0);
 
@@ -80,6 +90,7 @@ test("cleanup aborts and awaits the event subscription before reload", async () 
     assert.equal(activeSubscriptions, 1);
     assert.notEqual(signals[1], signals[0]);
     await reloadCleanup();
+    assert.equal(bus.registrations(), 0);
     assert.equal(activeSubscriptions, 0);
   } finally {
     if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;

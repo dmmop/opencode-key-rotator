@@ -101,6 +101,66 @@ test("session.retry.scheduled rotates to the next native connection", async () =
   });
 });
 
+test("automatic notifications contain only display fields and follow committed rotations", async () => {
+  const { base, dataDir } = fixture({
+    primary: "credential-secret-one",
+    secondary: "credential-secret-two",
+    third: "credential-secret-three",
+  });
+  const notices = [];
+  const ctx = {
+    ...sessionCtx(),
+    notifyRotation: async (notice) => {
+      assert.equal(createKeyStore(dataDir).readActiveAliases().openai, notice.activeAlias);
+      assert.ok(["rotated", "rotated_on_retry"].includes(logEntries(dataDir).at(-1).decision));
+      notices.push(notice);
+    },
+  };
+  await withDataHome(base, async () => {
+    await handleEvent(ctx, loadConfig(), retryEvent());
+    await handleEvent(ctx, loadConfig(), retryEvent());
+    await handleEvent(ctx, loadConfig(), {
+      type: "session.error",
+      data: { sessionID: "session-2", error: { message: "quota exceeded", data: { providerID: "openai" } } },
+    });
+  });
+  assert.equal(notices.length, 2);
+  assert.notEqual(notices[0].eventID, notices[1].eventID);
+  for (const notice of notices) {
+    assert.deepEqual(Object.keys(notice).sort(), ["activeAlias", "eventID", "previousAlias", "providerID", "timestamp"]);
+    assert.match(notice.eventID, /^[a-f\d-]{36}$/);
+    assert.ok(Number.isFinite(Date.parse(notice.timestamp)));
+    assert.doesNotMatch(JSON.stringify(notice), /credential-|session-|quota|message-1/);
+  }
+});
+
+test("notification transport failure never releases a committed incident or rotates twice", async () => {
+  const { base, dataDir } = fixture();
+  let notifications = 0;
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  try {
+    await withDataHome(base, async () => {
+      const ctx = {
+        ...sessionCtx(),
+        notifyRotation: async () => {
+          notifications += 1;
+          throw new Error("credential-secret");
+        },
+      };
+      await handleEvent(ctx, loadConfig(), retryEvent());
+      await handleEvent(ctx, loadConfig(), retryEvent());
+      assert.equal(currentKey(dataDir), "secondary");
+      assert.equal(logEntries(dataDir).at(-1).decision, "duplicate_incident");
+    });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(notifications, 1);
+  assert.deepEqual(warnings, ["[opencode-key-rotator] rotation_notification_failed"]);
+});
+
 test("repeated rotatable incidents rotate once and do not log operational IDs", async () => {
   const { base, dataDir } = fixture();
   const ctx = sessionCtx();
@@ -117,7 +177,7 @@ test("repeated rotatable incidents rotate once and do not log operational IDs", 
   });
 });
 
-test("rotatable incidents with the same operational ID coalesce across phases, attempts, and error classes", async () => {
+test("rotatable incidents coalesce across phases and error classes when a terminal phase omits the attempt", async () => {
   const { base, dataDir } = fixture();
   const ctx = sessionCtx();
   await withDataHome(base, async () => {
@@ -153,7 +213,7 @@ test("different operational IDs rotate independently", async () => {
   });
 });
 
-test("expired incident claims rotate again", async () => {
+test("stable incident claims do not expire after ten seconds", async () => {
   const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
   const ctx = sessionCtx();
   let now = 0;
@@ -164,19 +224,25 @@ test("expired incident claims rotate again", async () => {
     now += 10_001;
     await handleEvent(ctx, loadConfig(), event, deduper);
 
-    assert.equal(currentKey(dataDir), "tertiary");
-    assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 2);
+    assert.equal(currentKey(dataDir), "secondary");
+    assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 1);
   });
 });
 
-test("rotatable incidents without operational IDs do not deduplicate", async () => {
+test("rotatable incidents without operational IDs deduplicate temporarily, then rotate again", async () => {
   const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
   const ctx = sessionCtx();
+  let now = 0;
+  const deduper = createIncidentDeduper(() => now);
   await withDataHome(base, async () => {
     const event = retryEvent();
     delete event.data.assistantMessageID;
-    await handleEvent(ctx, loadConfig(), event);
-    await handleEvent(ctx, loadConfig(), event);
+    await handleEvent(ctx, loadConfig(), event, deduper);
+    await handleEvent(ctx, loadConfig(), event, deduper);
+    assert.equal(currentKey(dataDir), "secondary");
+    assert.equal(logEntries(dataDir).at(-1).decision, "duplicate_incident");
+    now += 10_001;
+    await handleEvent(ctx, loadConfig(), event, deduper);
 
     assert.equal(currentKey(dataDir), "tertiary");
     assert.equal(logEntries(dataDir).filter((entry) => entry.decision === "rotated_on_retry").length, 2);
@@ -216,7 +282,11 @@ test("failure events with HTTP 429 rotate using provider from event data", async
 test("unknown provider is logged without changing credentials", async () => {
   const { base, dataDir } = fixture();
   await withDataHome(base, async () => {
-    await handleEvent({ session: { get: async () => ({}) } }, loadConfig(), retryEvent());
+    await handleEvent(
+      { session: { get: async () => ({}) }, notifyRotation: async () => assert.fail("Unknown provider must not notify") },
+      loadConfig(),
+      retryEvent(),
+    );
 
     assert.equal(currentKey(dataDir), "primary");
     const entry = logEntries(dataDir).at(-1);
@@ -268,7 +338,9 @@ test("cooldown skips aliases that just failed", async () => {
   const { base, dataDir } = fixture({ primary: "primary", secondary: "secondary", tertiary: "tertiary" });
   await withDataHome(base, async () => {
     await handleEvent(sessionCtx(), loadConfig(), retryEvent());
-    await handleEvent(sessionCtx(), loadConfig(), retryEvent());
+    const next = retryEvent();
+    next.data.attempt += 1;
+    await handleEvent(sessionCtx(), loadConfig(), next);
 
     assert.equal(currentKey(dataDir), "tertiary");
     const entry = logEntries(dataDir).at(-1);
@@ -282,7 +354,9 @@ test("all aliases in cooldown logs all_keys_cooling_down", async () => {
   const { base, dataDir } = fixture();
   await withDataHome(base, async () => {
     await handleEvent(sessionCtx(), loadConfig(), retryEvent());
-    await handleEvent(sessionCtx(), loadConfig(), retryEvent());
+    const next = retryEvent();
+    next.data.attempt += 1;
+    await handleEvent(sessionCtx(), loadConfig(), next);
 
     assert.equal(currentKey(dataDir), "secondary");
     const entry = logEntries(dataDir).at(-1);

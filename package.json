@@ -42,6 +42,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
+    "prepare": "husky",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs",
@@ -51,11 +52,14 @@
     "promote:latest": "npm dist-tag add @dmmop/opencode-key-rotator@$npm_package_version latest"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "0.0.0-beta-19151",
+    "@opencode/plugin": "2.0.2",
     "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {
+    "@commitlint/cli": "20.5.3",
+    "@commitlint/config-conventional": "20.5.3",
     "@types/node": "^22.5.0",
+    "husky": "9.1.7",
     "prettier": "^3.6.0",
     "typescript": "^5.8.0"
   },

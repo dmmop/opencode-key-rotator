@@ -1,16 +1,37 @@
-import type { Context, Definition } from "@opencode-ai/plugin/tui/plugin";
+import type { Plugin } from "@opencode/plugin/tui";
 import { createKeyStore, type KeyStatus } from "./key-store.js";
 import { resolveOpencodeDataDir } from "./opencode-runtime-paths.js";
 import { readLastRotationDecision, sanitizeMessage } from "./rotation-log.js";
+import { isRotationNotice, RotationRpc } from "./rpc.js";
+
+type Context = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0];
 
 const id = "opencode-key-rotator";
 const TOAST_DURATION_MS = 11_000;
+// Retain only the 256 most recently received notification IDs per TUI, without timers.
+export const TUI_NOTICE_CAPACITY = 256;
 type RotationDecision = { providerID?: string; reason: string };
 
+// This adapter renders no JSX; keep the SDK import type-only to avoid optional Solid peers in the standalone CLI/tests.
 const plugin = {
   id,
   setup(context) {
-    return context.ui.slot({
+    const seen = new Set<string>();
+    const unsubscribe = context.client.rpc(RotationRpc).events.on("rotated", (event) => {
+      const notice = event.data;
+      if (!isRotationNotice(notice)) return;
+      const duplicate = seen.delete(notice.eventID);
+      seen.add(notice.eventID);
+      if (seen.size > TUI_NOTICE_CAPACITY) seen.delete(seen.values().next().value!);
+      if (duplicate) return;
+      context.ui.toast.show({
+        variant: "success",
+        title: "Key rotated automatically",
+        message: `${notice.providerID}: ${notice.previousAlias} -> ${notice.activeAlias}`,
+        duration: TOAST_DURATION_MS,
+      });
+    });
+    const removeSlot = context.ui.slot({
       append: "app",
       render: () => {
         context.keymap.layer(() => ({
@@ -37,8 +58,13 @@ const plugin = {
         return null;
       },
     });
+    return () => {
+      unsubscribe();
+      removeSlot();
+      seen.clear();
+    };
   },
-} satisfies Definition;
+} satisfies Parameters<typeof Plugin.define>[0];
 
 async function openKeySwitch(context: Context): Promise<void> {
   const providers = await safeCall(

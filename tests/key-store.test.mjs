@@ -77,7 +77,7 @@ test("switch activates the selected native connection without changing credentia
 
 test("automatic rotation follows native connection IDs", () => {
   const store = createKeyStore(fixture());
-  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_two"]), {
+  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_two"], "cred_one"), {
     providerID: "openai",
     previousAlias: "primary",
     activeAlias: "secondary",
@@ -160,7 +160,7 @@ test("duplicate labels use credential IDs for manual and automatic selection", (
     previousAlias: "shared",
     activeAlias: "shared",
   });
-  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_one"]), {
+  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_one"], "cred_two"), {
     providerID: "openai",
     previousAlias: "shared",
     activeAlias: "shared",
@@ -199,7 +199,7 @@ test("automatic rotation does not activate a connection when none is active", ()
   db.prepare("UPDATE credential SET active = 0 WHERE integration_id = ?").run("openai");
   db.close();
 
-  assert.equal(store.switchProviderKeyToNext("openai", ["cred_one", "cred_two"]), undefined);
+  assert.deepEqual(store.switchProviderKeyToNext("openai", ["cred_one", "cred_two"], "cred_one"), { skipped: "active_changed" });
   assert.equal(store.readActiveAliases().openai, undefined);
 });
 
